@@ -1,0 +1,99 @@
+"use client";
+
+import { FormEvent, useState } from "react";
+import Link from "next/link";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Calculator } from "lucide-react";
+import { businessApi, type Product, type Shop } from "@/lib/api-client";
+
+type PlanItem = { product_id: string; product_name: string; supplier_name: string; supplier_id: string;
+  quantity: string; unit: string; investment: string; expected_revenue: string; expected_profit: string;
+  expected_additional_sales: string; forecast_demand: string; current_inventory: string;
+  pack_size: string; minimum_order_quantity: string; quoted_price: string; selling_price: string;
+  lead_time_days: number; reason: string; shelf_life_days: number | null; unmet_milli: number };
+type Plan = { id: string; status: "draft" | "approved" | "rejected"; budget: string;
+  horizon_days: number; objective: string; created_at: string; solver_status: string;
+  total_investment: string; remaining_budget: string; expected_revenue: string;
+  expected_incremental_profit: string; expected_return_percent: string | null;
+  items: PlanItem[]; exclusions: { product_id: string; product_name: string; reason: string }[];
+  assumptions: string[] };
+const money = (value: string) => `₹${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(Number(value))}`;
+const field = "mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm";
+
+export function PlannerWorkspace({ shopId }: { shopId: string }) {
+  const root = `/shops/${shopId}`;
+  const client = useQueryClient();
+  const shop = useQuery({ queryKey: ["planner-shop", shopId], queryFn: () => businessApi<Shop>(root) });
+  const products = useQuery({ queryKey: ["planner-products", shopId], queryFn: () => businessApi<Product[]>(`${root}/products?limit=500`) });
+  const latest = useQuery({ queryKey: ["purchase-plan", shopId], queryFn: () => businessApi<Plan | null>(`${root}/purchase-plans/latest`) });
+  const [budget, setBudget] = useState("10000");
+  const [horizon, setHorizon] = useState(7);
+  const [objective, setObjective] = useState("profit");
+  const [essential, setEssential] = useState<string[]>([]);
+  const [capacities, setCapacities] = useState<Record<string, string>>({});
+  const [shelfLives, setShelfLives] = useState<Record<string, string>>({});
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const plan = latest.data;
+  const hindi = shop.data?.preferred_language === "hi";
+  const hasEdits = Boolean(plan?.status === "draft" && Object.keys(edits).length);
+  const preview = plan?.items.reduce((sum, item) => {
+    const quantity = Math.max(0, Number(edits[item.product_id] ?? item.quantity) || 0);
+    const extraSales = Math.min(quantity, item.unmet_milli / 1000);
+    return { investment: sum.investment + quantity * Number(item.quoted_price),
+      revenue: sum.revenue + extraSales * Number(item.selling_price) };
+  }, { investment: 0, revenue: 0 });
+
+  async function generate(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      const result = await businessApi<Plan>(`${root}/purchase-plans/generate`, {
+        method: "POST", body: JSON.stringify({ budget, horizon_days: horizon, objective,
+          essential_product_ids: essential,
+          storage_capacities: Object.fromEntries(Object.entries(capacities).filter(([, value]) => value !== "")),
+          shelf_life_days: Object.fromEntries(Object.entries(shelfLives).filter(([, value]) => value !== "").map(([key, value]) => [key, Number(value)])),
+        }),
+      });
+      client.setQueryData(["purchase-plan", shopId], result);
+      setEdits({});
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function decide(decision: "approve" | "reject") {
+    if (!plan) return;
+    setBusy(true); setError("");
+    try {
+      const changes = decision === "approve" ? plan.items.filter(item => edits[item.product_id] !== undefined &&
+        edits[item.product_id] !== item.quantity).map(item => ({ product_id: item.product_id, quantity: edits[item.product_id] })) : [];
+      const result = await businessApi<Plan>(`${root}/purchase-plans/${plan.id}/decision`, {
+        method: "POST", body: JSON.stringify({ decision, edits: changes }),
+      });
+      client.setQueryData(["purchase-plan", shopId], result);
+      setEdits({});
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="min-h-screen bg-[#f8f8f3] text-slate-900">
+    <header className="border-b border-teal-100 bg-white px-4 py-4"><div className="mx-auto flex max-w-7xl items-center gap-3"><Link href={`${root}/operations`} className="rounded-lg p-2 hover:bg-teal-50" aria-label="Back to business"><ArrowLeft size={20} /></Link><div className="flex size-10 items-center justify-center rounded-xl bg-teal-800 text-white"><Calculator size={21} /></div><div><h1 className="text-xl font-bold">{hindi ? "स्मार्ट खरीद योजना" : "Smart Purchase Planner"}</h1><p className="text-xs text-slate-500">{shop.data?.name ?? "DukaanMitra"} · {hindi ? "बजट के अनुसार खरीद सुझाव" : "Budget-aware purchase recommendations"}</p></div></div></header>
+    <main className="mx-auto max-w-7xl space-y-5 p-4 md:p-6">
+      <form onSubmit={generate} className="space-y-4 rounded-2xl border border-teal-100 bg-white p-5 shadow-sm"><div><h2 className="text-lg font-bold">{hindi ? "खरीद योजना बनाएँ" : "Build a purchase plan"}</h2><p className="mt-1 text-sm text-slate-600">Uses recent demand forecasts, live inventory and recorded supplier quotes. No order is placed.</p></div>
+        <div className="grid gap-3 sm:grid-cols-3"><label className="text-sm font-medium">{hindi ? "बजट" : "Budget"} (₹)<input required type="number" min="0.01" max="10000000" step="0.01" value={budget} onChange={event => setBudget(event.target.value)} className={field} /></label><label className="text-sm font-medium">{hindi ? "अवधि" : "Horizon"}<select value={horizon} onChange={event => setHorizon(Number(event.target.value))} className={field}><option value={7}>7 days</option><option value={14}>14 days</option><option value={30}>30 days</option></select></label><label className="text-sm font-medium">{hindi ? "लक्ष्य" : "Objective"}<select value={objective} onChange={event => setObjective(event.target.value)} className={field}><option value="profit">Expected profit</option><option value="revenue">Expected revenue</option><option value="essential">Essential availability</option><option value="low_risk">Lower overstock risk</option></select></label></div>
+        <details className="rounded-xl border border-slate-200 p-3"><summary className="cursor-pointer text-sm font-semibold">{hindi ? "ज़रूरी उत्पाद और सीमाएँ" : "Essential products and limits"}</summary><p className="mt-2 text-xs text-slate-500">Essential products use their catalog minimum stock. Capacity is total units you can store. Shelf life limits demand that can be served after delivery.</p><div className="mt-3 max-h-60 space-y-2 overflow-auto">{products.data?.filter(item => item.active !== false).map(product => <div key={product.id} className="grid items-center gap-2 rounded-lg border border-slate-100 p-2 text-sm sm:grid-cols-[minmax(0,1fr)_100px_120px_120px]"><span className="font-medium">{product.name} <span className="text-xs text-slate-500">({product.unit})</span></span><label className="flex items-center gap-2"><input type="checkbox" checked={essential.includes(product.id)} onChange={event => setEssential(current => event.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))} /> Essential</label><input aria-label={`${product.name} storage capacity`} type="number" min="0" step="0.001" placeholder="Capacity" value={capacities[product.id] ?? ""} onChange={event => setCapacities(current => ({ ...current, [product.id]: event.target.value }))} className={field} /><input aria-label={`${product.name} shelf life days`} type="number" min="1" max="365" placeholder="Shelf days" value={shelfLives[product.id] ?? ""} onChange={event => setShelfLives(current => ({ ...current, [product.id]: event.target.value }))} className={field} /></div>)}</div></details>
+        <button disabled={busy} className="rounded-xl bg-teal-800 px-4 py-2 font-semibold text-white disabled:opacity-50">{busy ? "Optimizing…" : hindi ? "योजना बनाएँ" : "Generate plan"}</button>{error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      </form>
+      {latest.isLoading && <p className="text-sm text-slate-500">Loading saved plan…</p>}
+      {latest.isError && <p role="alert" className="text-sm text-red-700">{String(latest.error)}</p>}
+      {!latest.isLoading && !plan && <p className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-600">No purchase plan has been saved for this shop yet.</p>}
+      {plan && <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-bold">Latest plan</h2><p className="text-xs text-slate-500">{new Date(plan.created_at).toLocaleString("en-IN")} · {plan.horizon_days} days · {plan.objective.replaceAll("_", " ")} · solver {plan.solver_status}</p></div><span className="rounded-full bg-teal-50 px-3 py-1 text-sm font-semibold text-teal-900">{plan.status}</span></div>
+        {hasEdits && <p className="text-xs font-semibold text-amber-800">Preview includes your quantity edits. The server checks all constraints before approval.</p>}
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><div className="rounded-xl bg-teal-50 p-3"><p className="text-xs text-slate-600">Investment / budget</p><p className="text-xl font-bold">{money(hasEdits ? String(preview?.investment ?? 0) : plan.total_investment)} / {money(plan.budget)}</p></div><div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-600">Budget left</p><p className="text-xl font-bold">{money(hasEdits ? String(Number(plan.budget) - (preview?.investment ?? 0)) : plan.remaining_budget)}</p></div><div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-600">Expected additional revenue</p><p className="text-xl font-bold">{money(hasEdits ? String(preview?.revenue ?? 0) : plan.expected_revenue)}</p></div><div className="rounded-xl bg-amber-50 p-3"><p className="text-xs text-slate-600">Expected incremental profit</p><p className="text-xl font-bold">{money(hasEdits ? String((preview?.revenue ?? 0) - (preview?.investment ?? 0)) : plan.expected_incremental_profit)}</p></div></div>
+        <div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead><tr className="border-b text-slate-600"><th className="p-2">Product</th><th className="p-2">Supplier</th><th className="p-2">Buy quantity</th><th className="p-2">Investment</th><th className="p-2">Expected extra sales</th><th className="p-2">Expected profit</th></tr></thead><tbody>{plan.items.map(item => <tr key={item.product_id} className="border-b align-top"><td className="p-2 font-semibold">{item.product_name}<p className="mt-1 max-w-56 text-xs font-normal text-slate-500">{item.reason}</p></td><td className="p-2">{item.supplier_name}<span className="block text-xs text-slate-500">{item.lead_time_days} day lead · {item.pack_size} pack · {item.minimum_order_quantity} min</span></td><td className="p-2">{plan.status === "draft" ? <input aria-label={`Buy quantity for ${item.product_name}`} type="number" min="0" step="0.001" value={edits[item.product_id] ?? item.quantity} onChange={event => setEdits(current => ({ ...current, [item.product_id]: event.target.value }))} className="w-28 rounded-lg border border-slate-300 px-2 py-1" /> : item.quantity} {item.unit}</td><td className="p-2">{money(item.investment)}</td><td className="p-2">{item.expected_additional_sales} {item.unit}</td><td className="p-2">{money(item.expected_profit)}</td></tr>)}</tbody></table>{plan.items.length === 0 && <p className="py-4 text-sm text-slate-500">No purchase is expected to add value under these constraints.</p>}</div>
+        {plan.status === "draft" && <div className="flex flex-wrap gap-2"><button type="button" onClick={() => decide("approve")} disabled={busy} className="rounded-xl bg-teal-800 px-4 py-2 font-semibold text-white disabled:opacity-50">Approve saved plan</button><button type="button" onClick={() => decide("reject")} disabled={busy} className="rounded-xl border border-slate-300 px-4 py-2 font-semibold disabled:opacity-50">Reject plan</button><p className="self-center text-xs text-slate-500">Quantity edits are checked against pack, minimum, storage, demand and budget limits. Approval does not place orders.</p></div>}
+        <div className="grid gap-4 md:grid-cols-2"><div><h3 className="font-semibold">Why other products were skipped</h3><ul className="mt-2 space-y-2 text-xs text-slate-600">{plan.exclusions.slice(0, 30).map(item => <li key={item.product_id}><strong>{item.product_name}:</strong> {item.reason}</li>)}</ul></div><div><h3 className="font-semibold">Assumptions</h3><ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-slate-600">{plan.assumptions.map(note => <li key={note}>{note}</li>)}</ul></div></div>
+      </section>}
+    </main>
+  </div>;
+}
