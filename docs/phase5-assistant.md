@@ -1,0 +1,30 @@
+# Phase 5 assistant
+
+Open **Business assistant** from any shop dashboard. Conversations are private to the signed-in shop member. Type in Hindi, English, or Hinglish. Examples:
+
+- `How much did I sell today?`
+- `Which product made the most profit this month?`
+- `What is running low in stock?`
+- `I sold 2 kg rice for ₹100`
+- `मैंने 5 किलो चावल ₹300 में बेचा`
+- `I paid ₹300 electricity bill`
+
+The default `LLM_PROVIDER=mock` works offline and recognizes a constrained set of phrases. For broader language understanding, set `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_MODEL`. The provider returns structured intents only. Database access, calculations, validation, and mutations happen in server-side shop-scoped tools. An API key is never sent to the browser.
+
+The LangGraph supervisor validates membership, extracts ordered intents, routes them to domain agents, prepares a read result or write preview, interrupts before a write, and resumes only after approval. On resume, it checks membership and business values again. A changed price or stock invalidates the preview. Existing operation idempotency keys and assistant audit rows prevent repeat writes. Multi-step requests execute in order; if a later step fails, the response says which earlier steps were recorded.
+
+## API
+
+All routes require a Bearer token and shop membership under `/api/v1/shops/{shop_id}/assistant`:
+
+| Route | Purpose |
+| --- | --- |
+| `GET/POST /conversations` | List or create conversations |
+| `GET /conversations/{id}` | Read messages and pending preview |
+| `POST /conversations/{id}/messages` | Submit a text command with a UUID `request_id` |
+| `POST /conversations/{id}/messages/stream` | Receive SSE `status`, `delta`, and `done` events |
+| `POST /conversations/{id}/requests/{request_id}/resume` | Send `{"decision":"approve"}` or `{"decision":"reject"}`; optional indexed edits on approval |
+
+Supported edit fields are `quantity` for a one-product step, `amount`, and `payment_method`. The backend validates edits against the current catalog, stock, balances, and purchase state before execution. The `request_id` makes repeated message submissions return the same result.
+
+PostgreSQL stores assistant conversations, messages, requests, audit events, and LangGraph checkpoints. Alembic manages the assistant tables; LangGraph initializes its checkpoint tables at backend startup. The mock provider is intentionally limited and asks for clarification when it cannot safely map a command. Phase 6 adds Wispr Flow dictation guidance and browser voice playback.

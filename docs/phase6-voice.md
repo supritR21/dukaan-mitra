@@ -1,0 +1,9 @@
+# Phase 6 voice interaction
+
+Open `/voice/setup` to install Wispr Flow on Windows or Mac and practise inserting text into a browser field. Wispr Flow is an external desktop app. DukaanMitra does not install it, record audio, request microphone permission, or use a speech-to-text API. The setup page links to Wispr Flow's official [downloads](https://wisprflow.ai/downloads) and [setup guide](https://docs.wisprflow.ai/articles/3152211871-setup-guide).
+
+In Business assistant, select the large message box, activate Flow using the shortcut configured in Flow, speak in Hindi, English, or Hinglish, then review the inserted text. The readiness message reports that the text field has focus; it does not claim that the microphone is active. Normal typing remains available. Submitting a transaction still opens Phase 5's preview and approval flow.
+
+The assistant uses the browser's `speechSynthesis` for spoken replies. Voice on enables automatic playback of new replies and persists in local browser storage. Voice off stops playback. Stop, Replay, and per-message Listen controls are available. The app loads device voices initially and when the browser fires `voiceschanged`, prefers `hi-IN` for Hindi responses and `en-IN` for English or Hinglish, and reports when a Hindi voice is unavailable. Playback depends on the browser and operating system voices; text always remains visible.
+
+Verification: run `npm run test:voice --workspace @dukaan-mitra/web` for language and voice selection tests, `npm run typecheck`, `npm run lint`, `npm run build`, and `services/backend/.venv/Scripts/python scripts/smoke_phase6.py` with the Compose stack running. Real Flow dictation requires Flow to be installed and configured on the shopkeeper's own computer; the practice field can be used for that manual check.
