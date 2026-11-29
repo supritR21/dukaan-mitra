@@ -1,0 +1,59 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test:voice --workspace @dukaan-mitra/web
+      - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install '.[dev]'
+        working-directory: services/backend
+      - run: ruff check app tests
+        working-directory: services/backend
+      - run: pytest -q
+        working-directory: services/backend
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: cp .env.example .env
+      - run: docker compose -f docker-compose.yml -f docker-compose.mail.yml up --build -d
+      - run: python -m pip install httpx==0.28.1
+      - run: python scripts/smoke_phase2.py
+      - run: python scripts/smoke_phase3.py
+      - run: python scripts/smoke_phase4.py
+      - run: python scripts/smoke_phase5.py
+      - run: python scripts/smoke_phase6.py
+      - run: python scripts/smoke_phase7.py
+      - run: python scripts/smoke_phase8.py
+      - run: python scripts/smoke_phase9.py
+      - run: python scripts/smoke_phase10.py
+      - run: python scripts/smoke_password_reset.py
+      - run: docker compose exec -T backend python - < scripts/validate_demo_data.py
+      - if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.mail.yml logs --no-color --tail=100
+      - if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.mail.yml down -v
