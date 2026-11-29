@@ -1,0 +1,13 @@
+{
+  "name": "dukaan-mitra",
+  "private": true,
+  "workspaces": ["apps/web"],
+  "scripts": {
+    "dev": "npm run dev --workspace @dukaan-mitra/web",
+    "build": "npm run build --workspace @dukaan-mitra/web",
+    "lint": "npm run lint --workspace @dukaan-mitra/web",
+    "typecheck": "npm run typecheck --workspace @dukaan-mitra/web",
+    "migrate:auth": "npm run migrate:auth --workspace @dukaan-mitra/web"
+  },
+  "engines": { "node": ">=22" }
+}
