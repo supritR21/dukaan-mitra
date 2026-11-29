@@ -38,6 +38,7 @@ const hindi: Record<string, string> = {
   "Quantity change (+ or −)": "मात्रा में बदलाव (+ या −)", "Reason": "कारण",
   "Record adjustment": "बदलाव दर्ज करें", "Current stock": "मौजूदा स्टॉक",
   "Available": "उपलब्ध", "Minimum": "न्यूनतम", "Value": "मूल्य",
+  "Average unit cost": "औसत इकाई लागत", "Total cost": "कुल लागत",
   "Import historical sales CSV": "पुरानी बिक्री की CSV आयात करें", "Choose CSV": "CSV चुनें",
   "Record sale": "बिक्री दर्ज करें", "Override unit price": "इकाई मूल्य बदलें",
   "Remove line": "पंक्ति हटाएँ", "Add another product": "एक और उत्पाद जोड़ें",

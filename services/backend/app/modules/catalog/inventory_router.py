@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -44,6 +44,9 @@ async def inventory_summary(
         "product_id": product.id, "sku": product.sku, "name": product.name,
         "unit": product.unit, "quantity": quantity[product.id],
         "minimum_stock": product.minimum_stock, "inventory_value": value[product.id],
+        "average_unit_cost": (value[product.id] / quantity[product.id]).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP,
+        ) if quantity[product.id] > 0 else None,
         "low_stock": product.active and quantity[product.id] <= product.minimum_stock,
     } for product in products])
 
