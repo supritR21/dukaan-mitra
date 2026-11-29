@@ -113,8 +113,8 @@ export function OnboardingForm({ ownerName }: { ownerName: string }) {
     }
   }
 
-  return <form onSubmit={submit} className="mx-auto max-w-4xl space-y-8 rounded-3xl border border-teal-100 bg-white p-6 md:p-10">
-    <div><h1 className="text-3xl font-bold">Set up your shop</h1><p className="mt-2 text-slate-600">Add the essentials now. You can manage sales, stock, suppliers and credit in the business workspace after creating your shop.</p><Link href="/voice/setup" className="mt-3 inline-block text-sm font-semibold text-teal-800 underline">Set up Wispr Flow voice input</Link></div>
+  return <form onSubmit={submit} className="dm-card mx-auto max-w-4xl space-y-8 p-6 md:p-10">
+    <div><p className="dm-eyebrow">Getting started</p><h1 className="mt-2 text-3xl font-extrabold tracking-tight">Set up your shop</h1><p className="mt-2 text-sm leading-7 text-[#64748b]">Add the essentials now. You can manage sales, stock, suppliers and credit in the business workspace after creating your shop.</p><Link href="/voice/setup" className="mt-3 inline-block text-sm font-semibold text-[#065f46] underline">Set up Wispr Flow voice input</Link></div>
     <div className="grid gap-5 md:grid-cols-2">
       <label className="text-sm font-medium">Shop name<input required maxLength={120} value={name} onChange={event => setName(event.target.value)} className="mt-2 w-full rounded-xl border p-3" /></label>
       <label className="text-sm font-medium">Shop category<input required value={category} onChange={event => setCategory(event.target.value)} className="mt-2 w-full rounded-xl border p-3" /></label>
@@ -132,6 +132,6 @@ export function OnboardingForm({ ownerName }: { ownerName: string }) {
       </div>)}
     </div>
     {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-red-700">{error}</p>}
-    <button disabled={busy} className="rounded-xl bg-teal-800 px-7 py-3 font-semibold text-white disabled:opacity-50">{busy ? "Creating shop…" : "Create shop"}</button>
+    <button disabled={busy} className="dm-button px-7">{busy ? "Creating shop…" : "Create shop"}</button>
   </form>;
 }

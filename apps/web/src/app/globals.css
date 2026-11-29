@@ -1,35 +1,72 @@
 @import "tailwindcss";
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "@fontsource-variable/noto-sans-devanagari";
 
 :root {
   color-scheme: light;
-  --background: #f8f8f3;
-  --foreground: #142b29;
+  --background: #f8faf7;
+  --surface: #ffffff;
+  --foreground: #172b24;
+  --muted: #64748b;
+  --border: #e2e8e4;
+  --primary: #065f46;
+  --accent: #10b981;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --shadow-card: 0 1px 2px rgba(23, 43, 36, .035), 0 12px 32px rgba(23, 43, 36, .035);
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, "Noto Sans Devanagari", "Mangal", sans-serif;
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-accent: var(--accent);
+  --font-sans: "Plus Jakarta Sans Variable", "Noto Sans Devanagari Variable", sans-serif;
 }
 
-:focus-visible {
-  outline: 3px solid #0f766e;
-  outline-offset: 2px;
-}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { background: var(--background); color: var(--foreground); font-family: "Plus Jakarta Sans Variable", "Noto Sans Devanagari Variable", sans-serif; }
+:lang(hi) { font-family: "Noto Sans Devanagari Variable", "Plus Jakarta Sans Variable", sans-serif; }
+button, input, select, textarea { font: inherit; }
+button, a, input, select, textarea, summary { -webkit-tap-highlight-color: transparent; }
+button:not(:disabled), summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+input[type="number"], .tabular-nums { font-variant-numeric: tabular-nums; }
+::selection { background: #a7f3d0; color: #064e3b; }
+:focus-visible { outline: 3px solid #10b981; outline-offset: 3px; }
+
+.dm-card { border: 1px solid var(--border); border-radius: 20px; background: var(--surface); box-shadow: var(--shadow-card); }
+.dm-input { width: 100%; min-height: 44px; border: 1px solid #cddbd1; border-radius: 11px; background: white; padding: 10px 13px; color: var(--foreground); font-size: 14px; transition: border-color .16s, box-shadow .16s; }
+.dm-input:hover { border-color: #98b5a7; }
+.dm-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(16, 185, 129, .12); outline: none; }
+.dm-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border-radius: 11px; padding: 10px 16px; background: var(--primary); color: white; font-size: 14px; font-weight: 700; transition: background .16s, transform .16s, box-shadow .16s; }
+.dm-button:hover:not(:disabled) { background: #064e3b; box-shadow: 0 5px 13px rgba(6, 95, 70, .18); transform: translateY(-1px); }
+.dm-button:disabled { opacity: .5; }
+.dm-button-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; border: 1px solid #b9d5c7; border-radius: 11px; padding: 10px 16px; background: white; color: var(--primary); font-size: 14px; font-weight: 700; transition: background .16s, border-color .16s; }
+.dm-button-secondary:hover:not(:disabled) { background: #f0faf5; border-color: var(--accent); }
+.dm-eyebrow { color: var(--primary); font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+.dm-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.dm-table th { border-bottom: 1px solid var(--border); background: #f8faf7; padding: 11px 12px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-align: left; text-transform: uppercase; }
+.dm-table td { border-bottom: 1px solid #edf1ed; padding: 13px 12px; font-size: 13px; }
+.dm-table tbody tr:hover { background: #fafcf9; }
+.dm-table tbody tr:last-child td { border-bottom: 0; }
+.dm-skeleton { animation: dm-pulse 1.4s ease-in-out infinite; background: #e8eeea; border-radius: 12px; }
+@keyframes dm-pulse { 50% { opacity: .48; } }
 
 .business-scroll {
-  scrollbar-color: #94a3b8 transparent;
+  scrollbar-color: #b7c9be transparent;
   scrollbar-width: thin;
 }
 
 .business-scroll::-webkit-scrollbar {
-  width: 10px;
+  width: 9px;
 }
 
 .business-scroll::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
-  background: #94a3b8;
+  background: #b7c9be;
   background-clip: padding-box;
 }
 

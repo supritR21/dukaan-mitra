@@ -50,17 +50,17 @@ export function AuthForm({ mode, googleEnabled, googleError = false }: { mode: "
   }
 
   return (
-    <div className="mx-auto mt-14 max-w-md rounded-3xl border border-teal-100 bg-white p-8 shadow-lg shadow-teal-900/5">
-      <h1 className="text-3xl font-bold text-slate-900">{mode === "register" ? "Create your account" : "Welcome back"}</h1>
-      <p className="mt-2 text-slate-600">{mode === "register" ? "Start managing your shop in your language." : "Sign in to open your shops."}</p>
+    <div className="dm-card mx-auto mt-14 max-w-md p-8">
+      <p className="dm-eyebrow">DukaanMitra</p><h1 className="mt-2 text-3xl font-extrabold tracking-tight">{mode === "register" ? "Create your account" : "Welcome back"}</h1>
+      <p className="mt-2 text-sm leading-7 text-[#64748b]">{mode === "register" ? "Start managing your shop in your language." : "Sign in to open your shops."}</p>
       <form onSubmit={submit} className="mt-8 space-y-5">
-        {mode === "register" && <label className="block text-sm font-medium">Your name<input required autoComplete="name" value={name} onChange={event => setName(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3" /></label>}
-        <label className="block text-sm font-medium">Email<input required type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3" /></label>
-        <label className="block text-sm font-medium">Password<input required type="password" minLength={mode === "register" ? 10 : undefined} autoComplete={mode === "register" ? "new-password" : "current-password"} value={password} onChange={event => setPassword(event.target.value)} className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3" /></label>
+        {mode === "register" && <label className="block text-sm font-medium">Your name<input required autoComplete="name" value={name} onChange={event => setName(event.target.value)} className="dm-input mt-2" /></label>}
+        <label className="block text-sm font-medium">Email<input required type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} className="dm-input mt-2" /></label>
+        <label className="block text-sm font-medium">Password<input required type="password" minLength={mode === "register" ? 10 : undefined} autoComplete={mode === "register" ? "new-password" : "current-password"} value={password} onChange={event => setPassword(event.target.value)} className="dm-input mt-2" /></label>
         {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-        <button disabled={busy} className="w-full rounded-xl bg-teal-800 px-5 py-3 font-semibold text-white disabled:opacity-50">{busy ? "Please wait…" : mode === "register" ? "Create account" : "Sign in"}</button>
+        <button disabled={busy} className="dm-button w-full">{busy ? "Please wait…" : mode === "register" ? "Create account" : "Sign in"}</button>
       </form>
-      {googleEnabled && <button type="button" disabled={busy} onClick={() => void signInWithGoogle()} className="mt-4 w-full rounded-xl border border-slate-300 px-5 py-3 font-semibold hover:bg-slate-50 disabled:opacity-50">Continue with Google</button>}
+      {googleEnabled && <button type="button" disabled={busy} onClick={() => void signInWithGoogle()} className="dm-button-secondary mt-4 w-full">Continue with Google</button>}
       <div className="mt-6 flex justify-between text-sm text-teal-800">
         <Link href={mode === "register" ? "/login" : "/register"}>{mode === "register" ? "Already have an account?" : "Create an account"}</Link>
         {mode === "login" && <Link href="/forgot-password">Forgot password?</Link>}

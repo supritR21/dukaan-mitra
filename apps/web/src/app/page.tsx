@@ -1,50 +1,50 @@
-import { ArrowRight, BarChart3, Boxes, MessageCircleMore, ShieldCheck, Store } from "lucide-react";
-import { getBackendReadiness } from "@/lib/backend";
 import Link from "next/link";
+import { ArrowRight, Boxes, ChevronRight, MessageCircleMore, Mic2, ShieldCheck, Sparkles, Store, TrendingUp } from "lucide-react";
 
 const features = [
-  { icon: MessageCircleMore, title: "Speak your way", text: "A voice-friendly workspace for Hindi, English and Hinglish." },
-  { icon: Boxes, title: "Know your stock", text: "Track what is available, running low and nearing expiry." },
-  { icon: BarChart3, title: "Plan with confidence", text: "Turn shop records into clear decisions about what to buy next." },
+  { icon: MessageCircleMore, title: "Just say what happened", text: "Ask a question or enter a sale in the words you use every day. Review changes before they are recorded." },
+  { icon: Boxes, title: "Keep the shelf in view", text: "See stock, expiry dates, sales and customer credit together, without searching through notebooks." },
+  { icon: TrendingUp, title: "Buy with a clearer plan", text: "Turn recorded sales, inventory and supplier quotes into budget-aware purchase recommendations." },
 ];
 
-export default async function Home() {
-  const readiness = await getBackendReadiness();
-  const ready = readiness.status === "ready";
-  return (
-    <main className="min-h-screen">
-      <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
-        <div className="flex items-center gap-2 text-xl font-bold text-teal-900"><Store size={26} aria-hidden="true" />DukaanMitra</div>
-        <span className="rounded-full border border-teal-200 bg-white px-3 py-1 text-sm text-teal-900">Built for Bharat&apos;s shops</span>
-      </header>
-      <section className="mx-auto grid max-w-6xl gap-12 px-6 pb-20 pt-16 md:grid-cols-2 md:items-center md:pt-24">
-        <div>
-          <p className="mb-5 text-sm font-bold uppercase tracking-[0.2em] text-teal-700">Your shop. Your language.</p>
-          <h1 className="max-w-xl text-5xl font-bold leading-tight tracking-tight text-slate-900 md:text-6xl">A smarter partner for every shopkeeper.</h1>
-          <p className="mt-6 max-w-lg text-lg leading-8 text-slate-600">Speak naturally. Manage effortlessly. Grow intelligently. DukaanMitra is being built to help local retailers understand their business and decide what to do next.</p>
-          <div className="mt-8 flex flex-wrap items-center gap-4">
-            <Link className="inline-flex items-center gap-2 rounded-xl bg-teal-800 px-6 py-3 font-semibold text-white hover:bg-teal-900" href="/register">Get started <ArrowRight size={18} aria-hidden="true" /></Link>
-            <Link className="text-sm font-semibold text-teal-800" href="/login">Sign in</Link>
-            <Link className="text-sm font-semibold text-teal-800" href="/voice/setup">Set up voice input</Link>
+export default function Home() {
+  return <main className="overflow-hidden">
+    <header className="border-b border-[#e2e8e4] bg-white/90">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-4 md:px-8">
+        <Link href="/" className="flex items-center gap-2 text-base font-extrabold tracking-tight text-[#065f46] sm:text-lg"><span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#065f46] text-white"><Store size={20} /></span>DukaanMitra</Link>
+        <nav aria-label="Main navigation" className="flex items-center gap-2 sm:gap-6"><a href="#features" className="hidden text-sm font-semibold text-[#64748b] hover:text-[#065f46] sm:inline">Features</a><a href="#how-it-works" className="hidden text-sm font-semibold text-[#64748b] hover:text-[#065f46] sm:inline">How it works</a><Link href="/login" className="whitespace-nowrap text-xs font-semibold text-[#065f46] sm:text-sm">Sign in</Link><Link href="/register" className="dm-button whitespace-nowrap px-3 sm:px-4">Get started <ArrowRight size={15} /></Link></nav>
+      </div>
+    </header>
+
+    <section className="relative mx-auto grid max-w-7xl gap-12 px-5 pb-20 pt-16 md:items-center md:px-8 md:pt-24 lg:grid-cols-[.92fr_1.08fr] lg:gap-16">
+      <div className="pointer-events-none absolute -right-56 top-20 -z-10 size-[650px] rounded-full bg-[#e8f7ed] blur-3xl" />
+      <div>
+        <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-[#c8e8d6] bg-[#edf9f1] px-3 py-1.5 text-xs font-bold text-[#065f46]"><Sparkles size={14} /> Made for the way Bharat does business</div>
+        <h1 className="max-w-[680px] text-[clamp(2.6rem,5vw,4.75rem)] font-extrabold leading-[1.08] tracking-[-.055em] text-[#172b24]">Your Shop.<br />Your Language.<br /><span className="text-[#065f46]">Your AI Business Partner.</span></h1>
+        <p className="mt-7 max-w-xl text-base leading-8 text-[#64748b] md:text-lg">Run your kirana shop with a clearer picture of sales, stock and udhaar. Speak in Hindi, English or Hinglish, then review every suggested action before it changes your records.</p>
+        <div className="mt-8 flex flex-wrap items-center gap-3"><Link href="/register" className="dm-button px-6">Start with your shop <ArrowRight size={17} /></Link><Link href="/voice/setup" className="dm-button-secondary px-5"><Mic2 size={17} /> See voice setup</Link></div>
+        <p className="mt-5 flex items-center gap-2 text-xs text-[#64748b]"><ShieldCheck size={15} className="text-[#065f46]" /> You stay in control of what gets recorded.</p>
+      </div>
+      <div aria-label="Illustrative product preview" className="relative">
+        <div className="dm-card overflow-hidden border-[#cee5d5] shadow-[0_28px_70px_rgba(6,95,70,.12)]">
+          <div className="flex items-center justify-between border-b border-[#e2e8e4] bg-[#fcfefc] px-5 py-4"><div className="flex items-center gap-2 font-bold text-[#172b24]"><span className="flex size-8 items-center justify-center rounded-lg bg-[#065f46] text-white"><Store size={17} /></span> My shop</div><span className="rounded-full bg-[#e9f7ef] px-2.5 py-1 text-[11px] font-bold text-[#065f46]">Product preview</span></div>
+          <div className="grid gap-4 p-5 sm:grid-cols-[1.1fr_.9fr] sm:p-6">
+            <div className="rounded-2xl bg-[#065f46] p-5 text-white sm:col-span-2"><div className="flex items-center gap-2 text-xs font-bold text-[#b8edcc]"><Sparkles size={15} /> AI BUSINESS ASSISTANT</div><p className="mt-5 text-xl font-bold leading-snug">What would you like to know about your shop?</p><div className="mt-5 flex items-center justify-between rounded-xl bg-white px-4 py-3 text-sm text-[#64748b]"><span>Ask in your own words…</span><span className="flex size-8 items-center justify-center rounded-lg bg-[#10b981] text-white"><ArrowRight size={16} /></span></div></div>
+            <div className="rounded-2xl border border-[#e2e8e4] bg-white p-4"><p className="text-xs font-semibold text-[#64748b]">Sales at a glance</p><div className="mt-4 flex h-24 items-end gap-2" aria-hidden="true">{[30, 52, 44, 75, 58, 86, 68, 96, 79].map((height, index) => <span key={index} className="flex-1 rounded-t bg-[#b7e9ce]" style={{ height: `${height}%` }} />)}</div><p className="mt-3 text-xs text-[#64748b]">Follow daily sales and profit trends</p></div>
+            <div className="rounded-2xl border border-[#e2e8e4] bg-white p-4"><p className="text-xs font-semibold text-[#64748b]">Next best action</p><div className="mt-4 flex size-10 items-center justify-center rounded-xl bg-[#fff3df] text-[#d97706]"><Boxes size={20} /></div><p className="mt-3 text-sm font-bold">Know what to restock</p><p className="mt-1 text-xs leading-5 text-[#64748b]">Plan purchases against your budget and demand.</p></div>
           </div>
         </div>
-        <div className="rounded-3xl border border-teal-100 bg-white p-6 shadow-xl shadow-teal-900/5 md:p-8" id="foundation">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-5">
-            <div><p className="text-sm text-slate-500">Application foundation</p><h2 className="mt-1 text-2xl font-bold">System status</h2></div>
-            <ShieldCheck className="text-teal-700" size={30} aria-hidden="true" />
-          </div>
-          <div className="mt-6 flex items-center justify-between rounded-xl bg-slate-50 p-4">
-            <span className="font-medium">Backend, database &amp; Redis</span>
-            <span className={`rounded-full px-3 py-1 text-sm font-semibold ${ready ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`} role="status">{ready ? "Connected" : "Unavailable"}</span>
-          </div>
-          <p className="mt-6 text-sm leading-6 text-slate-500">This page checks the real backend readiness endpoint. Business workflows arrive in the following phases.</p>
-        </div>
-      </section>
-      <section className="border-t border-teal-100 bg-white py-16">
-        <div className="mx-auto grid max-w-6xl gap-6 px-6 md:grid-cols-3">
-          {features.map(({ icon: Icon, title, text }) => <article key={title} className="rounded-2xl border border-slate-100 p-6"><Icon className="text-teal-700" size={28} aria-hidden="true" /><h3 className="mt-5 text-lg font-bold">{title}</h3><p className="mt-2 leading-7 text-slate-600">{text}</p></article>)}
-        </div>
-      </section>
-    </main>
-  );
+        <div className="absolute -bottom-7 -left-5 hidden max-w-64 rounded-2xl border border-[#e2e8e4] bg-white p-4 shadow-xl md:block"><p className="text-[11px] font-bold uppercase tracking-wider text-[#065f46]">Speak naturally</p><p className="mt-2 text-sm font-semibold">“Kal ki bikri kitni hui?”</p><p className="mt-1 text-xs text-[#64748b]">How much did we sell yesterday?</p></div>
+      </div>
+    </section>
+
+    <section id="features" className="border-y border-[#e2e8e4] bg-white py-20"><div className="mx-auto max-w-7xl px-5 md:px-8"><p className="dm-eyebrow">One place for the whole shop</p><h2 className="mt-3 max-w-xl text-3xl font-extrabold tracking-tight md:text-4xl">The details you need. The decisions you can act on.</h2><div className="mt-10 grid gap-4 md:grid-cols-3">{features.map(({ icon: Icon, title, text }) => <article key={title} className="rounded-[20px] border border-[#e2e8e4] p-6 transition-colors hover:border-[#a4d9bd]"><div className="flex size-11 items-center justify-center rounded-xl bg-[#eaf7ef] text-[#065f46]"><Icon size={22} /></div><h3 className="mt-6 text-lg font-bold">{title}</h3><p className="mt-2 text-sm leading-7 text-[#64748b]">{text}</p></article>)}</div></div></section>
+
+    <section className="mx-auto grid max-w-7xl gap-10 px-5 py-20 md:grid-cols-2 md:items-center md:px-8"><div><p className="dm-eyebrow">Voice-first, review-first</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight md:text-4xl">Your words become a clearer business picture.</h2><p className="mt-5 leading-8 text-[#64748b]">Type or dictate with Wispr Flow on your computer. The assistant reads the text you enter and can suggest a transaction, answer a question or explain a trend. You approve any record change.</p><Link href="/voice/setup" className="mt-6 inline-flex items-center gap-2 text-sm font-bold text-[#065f46]">How voice input works <ChevronRight size={16} /></Link></div><div className="dm-card space-y-3 p-5"><p className="dm-eyebrow mb-4">Try saying</p>{[["Hindi", "कल की बिक्री कितनी हुई?"], ["Hinglish", "Aaj ka stock aur udhaar dikhao"], ["English", "What should I purchase next week?"]].map(([tag, command]) => <div key={tag} className="flex items-start gap-3 rounded-xl bg-[#f8faf7] p-4"><span className="mt-0.5 rounded-md bg-white px-2 py-1 text-[10px] font-bold text-[#065f46]">{tag}</span><p className="text-sm font-semibold leading-6">{command}</p></div>)}</div></section>
+
+    <section id="how-it-works" className="bg-[#ecf6ef] py-20"><div className="mx-auto max-w-7xl px-5 md:px-8"><p className="dm-eyebrow">How it works</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight md:text-4xl">From daily records to better decisions.</h2><div className="mt-9 grid gap-4 md:grid-cols-3">{[["01", "Set up your shop", "Add your products, suppliers and opening stock."], ["02", "Capture the day", "Record sales, expenses and credit, or ask the assistant for help."], ["03", "Plan what comes next", "Review trends and purchase recommendations before you act."]].map(([step, title, description]) => <div key={step} className="dm-card p-6"><span className="text-sm font-extrabold text-[#10b981]">{step}</span><h3 className="mt-5 text-lg font-bold">{title}</h3><p className="mt-2 text-sm leading-7 text-[#64748b]">{description}</p></div>)}</div></div></section>
+
+    <section className="mx-auto max-w-7xl px-5 py-20 md:px-8"><div className="grid gap-8 rounded-[28px] bg-[#065f46] p-8 text-white md:grid-cols-[1fr_auto] md:items-center md:p-12"><div><p className="text-xs font-bold uppercase tracking-widest text-[#a7e8c0]">Ready when your shop is</p><h2 className="mt-3 text-3xl font-extrabold tracking-tight">Make every day easier to understand.</h2><p className="mt-3 text-sm leading-7 text-[#c5e9d4]">Start with your shop records, then let DukaanMitra help you see the next useful step.</p></div><Link href="/register" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-white px-6 font-bold text-[#065f46] hover:bg-[#eaf7ef]">Get started <ArrowRight size={17} /></Link></div></section>
+    <footer className="border-t border-[#e2e8e4] bg-white"><div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-sm text-[#64748b] md:px-8"><span className="flex items-center gap-2 font-bold text-[#065f46]"><Store size={18} /> DukaanMitra</span><div className="flex flex-wrap gap-5"><Link href="/login">Sign in</Link><Link href="/register">Create account</Link><Link href="/voice/setup">Voice setup</Link></div><span>Built for Bharat&apos;s shops.</span></div></footer>
+  </main>;
 }

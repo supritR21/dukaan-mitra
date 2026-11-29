@@ -4,6 +4,8 @@ const hindi: Record<string, string> = {
   "Overview": "सारांश", "Products": "उत्पाद", "Suppliers": "आपूर्तिकर्ता", "Inventory": "स्टॉक",
   "Sales": "बिक्री", "Customers & credit": "ग्राहक और उधार", "Expenses": "खर्च",
   "Purchases": "खरीद", "Reports": "रिपोर्ट", "Switch shop": "दुकान बदलें",
+  "Business assistant": "व्यापार सहायक", "Demand forecasts": "मांग का पूर्वानुमान",
+  "Smart Purchase Planner": "स्मार्ट खरीद योजना", "Notifications": "सूचनाएँ",
   "Business workspace": "व्यापार कार्यस्थल", "Manage": "प्रबंधन", "Synthetic demo data": "नमूना डेटा",
   "Language": "भाषा", "English": "अंग्रेज़ी", "Hindi": "हिन्दी", "Today’s sales": "आज की बिक्री",
   "Today’s gross profit": "आज का सकल लाभ", "Monthly expenses": "महीने का खर्च",

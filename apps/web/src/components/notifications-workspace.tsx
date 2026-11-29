@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell } from "lucide-react";
+import { Bell } from "lucide-react";
 import { businessApi, type Shop } from "@/lib/api-client";
+import { ShopPageHeader } from "@/components/shop-page-header";
 
 type Preferences = { enabled: boolean; low_stock: boolean; expiry: boolean; overdue_credit: boolean;
   daily_summary: boolean; weekly_summary: boolean; scheduled_enabled: boolean };
@@ -61,15 +61,15 @@ export function NotificationsWorkspace({ shopId }: { shopId: string }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
-  return <div className="min-h-screen bg-[#f8f8f3] text-slate-900">
-    <header className="border-b border-teal-100 bg-white px-4 py-4"><div className="mx-auto flex max-w-7xl items-center gap-3"><Link href={`${root}/operations`} className="rounded-lg p-2 hover:bg-teal-50" aria-label="Back to business"><ArrowLeft size={20} /></Link><div className="flex size-10 items-center justify-center rounded-xl bg-teal-800 text-white"><Bell size={21} /></div><div><h1 className="text-xl font-bold">{hindi ? "सूचनाएँ" : "Notifications"}</h1><p className="text-xs text-slate-500">{shop.data?.name ?? "DukaanMitra"} · In-app business alerts and summaries</p></div></div></header>
+  return <div className="min-h-screen bg-[#f8faf7] text-[#172b24]">
+    <ShopPageHeader shopId={shopId} title={hindi ? "सूचनाएँ" : "Notifications"} subtitle={shop.data?.name ?? "Your shop"} icon={Bell} active="notifications" hindi={hindi} />
     <main className="mx-auto grid max-w-7xl gap-5 p-4 md:p-6 lg:grid-cols-[minmax(260px,1fr)_minmax(0,2fr)]">
-      <section className="self-start rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><h2 className="text-lg font-bold">Preferences</h2><p className="mt-1 text-xs text-slate-500">Scheduled generation needs the optional worker and scheduler. You can check for alerts here at any time.</p>
+      <section className="dm-card self-start p-5 md:p-6"><p className="dm-eyebrow">Your choices</p><h2 className="mt-1 text-lg font-bold">Preferences</h2><p className="mt-1 text-xs leading-6 text-[#64748b]">Choose which business alerts appear in your inbox. You can check for alerts at any time.</p>
         {preferences.isLoading && <p className="mt-4 text-sm text-slate-500">Loading…</p>}
-        {values && <div className="mt-4 space-y-3">{(Object.keys(labels) as (keyof Preferences)[]).map(key => <label key={key} className="flex items-center justify-between gap-3 rounded-lg border border-slate-100 p-2 text-sm"><span>{labels[key]}</span><input type="checkbox" checked={values[key]} disabled={shop.data?.role !== "owner"} onChange={event => setDraft(current => ({ ...(current ?? values), [key]: event.target.checked }))} className="size-4 accent-teal-800" /></label>)}</div>}
-        {shop.data?.role === "owner" && <button type="button" disabled={busy || !draft} onClick={save} className="mt-4 rounded-xl bg-teal-800 px-4 py-2 font-semibold text-white disabled:opacity-50">Save preferences</button>}
+        {values && <div className="mt-4 space-y-2">{(Object.keys(labels) as (keyof Preferences)[]).map(key => <label key={key} className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-[#e2e8e4] p-3 text-sm hover:bg-[#f8faf7]"><span>{labels[key]}</span><input type="checkbox" checked={values[key]} disabled={shop.data?.role !== "owner"} onChange={event => setDraft(current => ({ ...(current ?? values), [key]: event.target.checked }))} className="size-5 accent-[#065f46]" /></label>)}</div>}
+        {shop.data?.role === "owner" && <button type="button" disabled={busy || !draft} onClick={save} className="dm-button mt-4">Save preferences</button>}
       </section>
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-bold">Inbox</h2><p className="text-xs text-slate-500">{inbox.data?.filter(item => !item.read_at).length ?? 0} unread · Latest 100</p></div><button type="button" onClick={refresh} disabled={busy} className="rounded-xl border border-teal-300 px-4 py-2 text-sm font-semibold text-teal-900 disabled:opacity-50">{busy ? "Checking…" : "Check now"}</button></div>
+      <section className="dm-card p-5 md:p-6"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="dm-eyebrow">Shop activity</p><h2 className="mt-1 text-lg font-bold">Inbox</h2><p className="text-xs text-[#64748b]">{inbox.data?.filter(item => !item.read_at).length ?? 0} unread · Latest 100</p></div><button type="button" onClick={refresh} disabled={busy} className="dm-button-secondary">{busy ? "Checking…" : "Check now"}</button></div>
         {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}{notice && <p role="status" className="mt-3 text-sm text-teal-800">{notice}</p>}
         {inbox.isLoading && <p className="mt-5 text-sm text-slate-500">Loading inbox…</p>}
         {inbox.isError && <p role="alert" className="mt-5 text-sm text-red-700">{String(inbox.error)}</p>}
