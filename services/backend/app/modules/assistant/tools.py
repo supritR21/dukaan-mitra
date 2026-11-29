@@ -10,33 +10,38 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.assistant.models import AssistantAudit
 from app.modules.assistant.providers import ALIASES
 from app.modules.assistant.schemas import ExtractedIntent, StepEdit
-from app.modules.catalog.inventory_router import inventory_alerts, inventory_summary, receive_stock
+from app.modules.catalog.inventory_router import adjust_stock, inventory_alerts, inventory_summary, receive_stock
 from app.modules.catalog.models import InventoryBatch, Product
 from app.modules.finance.analytics_router import calculate_summary
 from app.modules.forecasting.service import generate_forecasts
 from app.modules.finance.router import (
     add_credit_charge, add_repayment, create_expense, credit_balances, customer_balance,
+    reverse_expense,
 )
+from app.modules.finance.models import Expense
 from app.modules.operations.idempotency import json_value
 from app.modules.operations.schemas import (
-    CreditChargeInput, CreditRepaymentInput, ExpenseInput, SaleInput, StockReceiptInput,
+    CreditChargeInput, CreditRepaymentInput, ExpenseInput, PurchaseInput, SaleInput, StockAdjustmentInput,
+    StockReceiptInput,
     SupplierPaymentInput,
 )
 from app.modules.optimization.schemas import PlanInput
 from app.modules.optimization.service import create_plan
 from app.modules.parties.models import Customer, Supplier, SupplierProduct
 from app.modules.purchases.models import Purchase, SupplierPayment
-from app.modules.purchases.router import pay_supplier
-from app.modules.sales.router import create_sale, money
+from app.modules.purchases.router import create_purchase, pay_supplier
+from app.modules.sales.models import Sale
+from app.modules.sales.router import create_sale, money, reverse_sale
 from app.modules.shops.models import ShopMembership
 
 IST = timezone(timedelta(hours=5, minutes=30))
-WRITE_KINDS = {"sale", "stock_receipt", "credit_charge", "credit_repayment", "expense", "supplier_payment"}
+WRITE_KINDS = {"sale", "sale_reverse", "stock_receipt", "stock_adjustment", "credit_charge", "credit_repayment", "expense", "expense_reverse", "supplier_payment", "purchase_create"}
 DOMAIN = {
-    "sale": "sales", "sales_summary": "sales", "stock_receipt": "inventory", "inventory": "inventory",
+    "sale": "sales", "sale_reverse": "sales", "sales_summary": "sales", "stock_receipt": "inventory",
+    "stock_adjustment": "inventory", "inventory": "inventory",
     "low_stock": "inventory", "expiring": "inventory", "credit_charge": "credit",
-    "credit_repayment": "credit", "credit_balance": "credit", "expense": "expense",
-    "supplier_payment": "supplier", "supplier_prices": "supplier",
+    "credit_repayment": "credit", "credit_balance": "credit", "expense": "expense", "expense_reverse": "expense",
+    "supplier_payment": "supplier", "purchase_create": "supplier", "supplier_prices": "supplier",
     "profit": "analytics", "top_product": "analytics", "purchase_spending": "analytics", "forecast": "forecast",
     "purchase_plan": "optimization", "clarify": "analytics",
 }
@@ -69,12 +74,31 @@ def check_unit(spoken: str | None, actual: str) -> None:
 
 
 async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembership,
-                         intent: ExtractedIntent) -> dict:
+                         intent: ExtractedIntent, projected_credit: Decimal = Decimal("0")) -> dict:
     kind = intent.kind
     base = {"kind": kind, "domain": DOMAIN[kind], "write": kind in WRITE_KINDS,
             "intent": intent.model_dump(mode="json")}
     if kind == "clarify":
         return {**base, "label": intent.question or "Please provide more detail.", "data": {}}
+    if kind == "sale_reverse":
+        if intent.record_id is None:
+            raise ValueError("Provide the sale ID to reverse.")
+        sale = await session.scalar(select(Sale).where(
+            Sale.id == intent.record_id, Sale.shop_id == shop_id))
+        if sale is None or sale.status != "completed":
+            raise ValueError("That sale was not found or is already reversed.")
+        return {**base, "label": f"Reverse sale {sale.id} for {display_amount(sale.total_amount)}",
+                "data": {"sale_id": str(sale.id), "total_amount": str(sale.total_amount)}}
+    if kind == "expense_reverse":
+        if intent.record_id is None:
+            raise ValueError("Provide the expense ID to reverse.")
+        expense = await session.scalar(select(Expense).where(
+            Expense.id == intent.record_id, Expense.shop_id == shop_id))
+        if expense is None or expense.reversed_at is not None:
+            raise ValueError("That expense was not found or is already reversed.")
+        return {**base, "label": f"Reverse {display_amount(expense.amount)} {expense.category} expense",
+                "data": {"expense_id": str(expense.id), "amount": str(expense.amount),
+                         "category": expense.category}}
     if kind == "forecast":
         product_ids = None
         if intent.product_name:
@@ -130,7 +154,9 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
             lines[0]["unit_price"] = str(price)
         else:
             raise ValueError("The stated total exceeds the catalog subtotal. Please specify each unit price.")
-        method = intent.payment_method or "cash"
+        if intent.payment_method is None:
+            raise ValueError("Was this sale paid in cash, by UPI, or on customer credit?")
+        method = intent.payment_method
         customer_id = None
         if method == "credit":
             customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer")
@@ -157,11 +183,71 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
         return {**base, "label": f"Receive {mention.quantity} {product.unit} of {product.name} at {display_amount(product.purchase_price)} each",
                 "data": data.model_dump(mode="json"), "product_name": product.name,
                 "items": [{"name": product.name, "quantity": str(mention.quantity), "unit": product.unit}]}
+    if kind == "stock_adjustment":
+        if len(intent.items) != 1 or intent.items[0].quantity is None or intent.items[0].quantity <= 0:
+            raise ValueError("Name one product and a positive quantity to deduct.")
+        mention = intent.items[0]
+        product = await unique_row(session, Product, shop_id, mention.name, "product")
+        check_unit(mention.unit, product.unit)
+        batches = (await session.scalars(select(InventoryBatch).where(
+            InventoryBatch.shop_id == shop_id, InventoryBatch.product_id == product.id,
+            InventoryBatch.remaining_quantity > 0,
+        ))).all()
+        if len(batches) != 1:
+            raise ValueError("Choose the specific inventory batch to adjust in the inventory page.")
+        if batches[0].remaining_quantity < mention.quantity:
+            raise ValueError(f"Only {batches[0].remaining_quantity} {product.unit} of {product.name} is available.")
+        data = StockAdjustmentInput(batch_id=batches[0].id,
+                                    quantity_change=-mention.quantity,
+                                    reason=intent.adjustment_reason or "count_correction")
+        return {**base, "label": f"Deduct {mention.quantity} {product.unit} of {product.name} ({data.reason})",
+                "data": data.model_dump(mode="json"),
+                "items": [{"name": product.name, "quantity": str(mention.quantity), "unit": product.unit}]}
+    if kind == "purchase_create":
+        supplier = await unique_row(session, Supplier, shop_id, intent.supplier_name, "supplier")
+        if not intent.items:
+            raise ValueError("Which products and quantities should be ordered?")
+        lines = []
+        subtotal = Decimal("0")
+        for mention in intent.items:
+            product = await unique_row(session, Product, shop_id, mention.name, "product")
+            if not product.active or mention.quantity is None or mention.quantity <= 0:
+                raise ValueError(f"Provide a positive quantity for {product.name}.")
+            check_unit(mention.unit, product.unit)
+            quote = await session.scalar(select(SupplierProduct).where(
+                SupplierProduct.shop_id == shop_id, SupplierProduct.supplier_id == supplier.id,
+                SupplierProduct.product_id == product.id,
+            ))
+            cost = mention.unit_cost if mention.unit_cost is not None else (
+                quote.quoted_price if quote else None)
+            if cost is None:
+                raise ValueError(f"Provide a unit cost for {product.name}; no supplier quote is recorded.")
+            lines.append({"product_id": product.id, "name": product.name, "quantity": mention.quantity,
+                          "unit": product.unit, "unit_cost": cost})
+            subtotal += money(mention.quantity * cost)
+        if len({line["product_id"] for line in lines}) != len(lines):
+            raise ValueError("Mention each product only once per purchase.")
+        if intent.amount is not None and money(intent.amount) != subtotal:
+            if len(lines) != 1:
+                raise ValueError("The stated total differs from the supplier quotes. Provide each unit cost.")
+            unit_cost = money(intent.amount / lines[0]["quantity"])
+            if money(unit_cost * lines[0]["quantity"]) != intent.amount:
+                raise ValueError("The total cannot be represented by a two-decimal unit cost.")
+            lines[0]["unit_cost"] = unit_cost
+            subtotal = intent.amount
+        data = PurchaseInput(supplier_id=supplier.id, items=[
+            {"product_id": line["product_id"], "quantity": line["quantity"],
+             "unit_cost": line["unit_cost"]} for line in lines])
+        names = ", ".join(f"{line['quantity']} {line['unit']} {line['name']}" for line in lines)
+        return {**base, "label": f"Order {names} from {supplier.name} for {display_amount(subtotal)}",
+                "data": data.model_dump(mode="json"), "total": str(subtotal),
+                "items": [{"name": line["name"], "quantity": str(line["quantity"]),
+                           "unit": line["unit"]} for line in lines]}
     if kind in ("credit_charge", "credit_repayment"):
         customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer")
         if intent.amount is None or intent.amount <= 0:
             raise ValueError("Provide a positive credit amount.")
-        balance = await customer_balance(session, shop_id, customer.id)
+        balance = await customer_balance(session, shop_id, customer.id) + projected_credit
         if kind == "credit_repayment":
             if intent.amount > balance:
                 raise ValueError(f"{customer.name} owes only {display_amount(balance)}.")
@@ -279,21 +365,32 @@ async def execute_step(session: AsyncSession, shop_id: UUID, member: ShopMembers
     key = f"assistant-{request_id}-{index}"
     if kind == "sale":
         result = await create_sale(shop_id, SaleInput.model_validate(data), key, member, session)
+    elif kind == "sale_reverse":
+        result = await reverse_sale(shop_id, UUID(data["sale_id"]), key, member, session)
     elif kind == "stock_receipt":
         result = await receive_stock(shop_id, StockReceiptInput.model_validate(data), key, member, session)
+    elif kind == "stock_adjustment":
+        result = await adjust_stock(shop_id, StockAdjustmentInput.model_validate(data), key, member, session)
     elif kind == "credit_charge":
         result = await add_credit_charge(shop_id, CreditChargeInput.model_validate(data), key, member, session)
     elif kind == "credit_repayment":
         result = await add_repayment(shop_id, CreditRepaymentInput.model_validate(data), key, member, session)
     elif kind == "expense":
         result = await create_expense(shop_id, ExpenseInput.model_validate(data), key, member, session)
+    elif kind == "expense_reverse":
+        result = await reverse_expense(shop_id, UUID(data["expense_id"]), key, member, session)
     elif kind == "supplier_payment":
         result = await pay_supplier(shop_id, UUID(step["purchase_id"]), SupplierPaymentInput.model_validate(data),
                                     key, member, session)
+    elif kind == "purchase_create":
+        result = await create_purchase(shop_id, PurchaseInput.model_validate(data), key, member, session)
     else:
         raise ValueError("Unsupported write operation")
     clean = json_value(result)
     session.add(AssistantAudit(shop_id=shop_id, conversation_id=conversation_id, request_id=request_id,
                                step_index=index, action=kind, status="completed", payload=data, result=clean))
-    await session.commit()
+    if session.info.get("defer_commit"):
+        await session.flush()
+    else:
+        await session.commit()
     return clean

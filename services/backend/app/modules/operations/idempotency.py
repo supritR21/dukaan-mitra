@@ -60,7 +60,12 @@ async def run_once(
             shop_id=shop_id, operation=operation, key=key,
             request_hash=fingerprint, response=result,
         ))
-        await session.commit()
+        # The assistant executes several business tools in one transaction. Its
+        # session defers the commit until every step and audit row is ready.
+        if session.info.get("defer_commit"):
+            await session.flush()
+        else:
+            await session.commit()
         return result
     except IntegrityError as exc:
         await session.rollback()

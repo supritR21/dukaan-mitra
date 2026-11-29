@@ -1,5 +1,6 @@
 """Checkpointed supervisor graph with domain nodes and a human approval interrupt."""
 
+from decimal import Decimal
 from typing import TypedDict
 from uuid import UUID
 
@@ -50,10 +51,8 @@ def summarize(state: AssistantState) -> dict:
     elif errors:
         prefix = "कृपया जाँचें: " if language == "hi" else "Please check: "
         text = prefix + "; ".join(errors)
-        if any(result.get("write") for result in results):
-            text += (" कुछ पहले के कदम दर्ज हो चुके हैं।" if language == "hi" else " Some earlier steps were recorded.")
     elif any(step["write"] for step in plan):
-        labels = [step["label"] for step in plan if step["write"]]
+        labels = [result["label"] for result in results if result.get("write")]
         text = ("दर्ज किया: " if language == "hi" else "Recorded: ") + "; ".join(labels)
     elif plan:
         texts = []
@@ -106,12 +105,35 @@ def summarize(state: AssistantState) -> dict:
         text = " ".join(texts)
     else:
         text = "कृपया और जानकारी दें।" if language == "hi" else "Please provide more detail."
-    final_status = ("partial" if errors and any(result.get("write") for result in results)
-                    else "failed" if errors else status if status == "rejected" else "completed")
+    final_status = "failed" if errors else status if status == "rejected" else "completed"
+    resources_by_kind = {
+        "sale": ["sales", "inventory", "analytics"],
+        "sale_reverse": ["sales", "inventory", "analytics", "credit"],
+        "stock_receipt": ["inventory", "analytics"],
+        "stock_adjustment": ["inventory", "analytics"],
+        "credit_charge": ["credit", "analytics"],
+        "credit_repayment": ["credit", "analytics"],
+        "expense": ["expenses", "analytics"],
+        "expense_reverse": ["expenses", "analytics"],
+        "supplier_payment": ["purchases", "analytics"],
+        "purchase_create": ["purchases"],
+    }
+    writes = [result for result in results if result.get("write")] if final_status == "completed" else []
+    resources = sorted({resource for result in writes
+                        for resource in resources_by_kind.get(result["kind"], [])})
+    if any(result["kind"] == "sale" and any(payment["method"] == "credit"
+           for payment in result["data"].get("payments", [])) for result in writes):
+        resources.append("credit")
+    entities = [{"kind": result["kind"], "id": result["data"].get("id")}
+                for result in writes if isinstance(result.get("data"), dict)]
     return {"status": final_status,
             "text": text, "cards": [{"kind": step["kind"], "label": step["label"], "data": step.get("data", {})}
                                       for step in plan if not step["write"]],
-            "results": results, "language": language}
+            "results": results, "language": language,
+            "request_id": state.get("request_id"),
+            "transaction_id": entities[0]["id"] if len(entities) == 1 and
+            entities[0]["kind"] in {"sale", "sale_reverse", "credit_charge", "credit_repayment", "expense", "expense_reverse", "supplier_payment", "purchase_create"} else None,
+            "affected_resources": resources, "affected_entities": entities}
 
 
 def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: IntentProvider, checkpointer):
@@ -139,12 +161,17 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
 
     async def agent_node(state: AssistantState) -> dict:
         intent = ExtractedIntent.model_validate(state["intents"][state["cursor"]])
+        projected_credit = sum((Decimal(str(step["data"]["amount"])) for step in state["execution_plan"]
+                                if step["kind"] == "credit_charge" and
+                                step.get("customer_name", "").casefold() ==
+                                (intent.customer_name or "").casefold()), Decimal("0"))
         async with session_factory() as session:
             member = await get_membership(session, UUID(state["shop_id"]), state["user_id"])
             if member is None:
                 raise HTTPException(status_code=404, detail="Shop not found")
             try:
-                step = await prepare_intent(session, UUID(state["shop_id"]), member, intent)
+                step = await prepare_intent(session, UUID(state["shop_id"]), member, intent,
+                                            projected_credit=projected_credit if intent.kind == "credit_repayment" else Decimal("0"))
             except (ValueError, HTTPException) as exc:
                 message = exc.detail if isinstance(exc, HTTPException) else str(exc)
                 return {"cursor": state["cursor"] + 1,
@@ -172,31 +199,43 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
         return "execute" if state["execution_status"] == "approved" else "respond"
 
     async def execute(state: AssistantState) -> dict:
-        results = list(state["tool_results"])
+        read_results = list(state["tool_results"])
+        results = list(read_results)
         errors: list[str] = []
         edits = {edit["index"]: StepEdit.model_validate(edit) for edit in state.get("edits", [])}
-        for index, original in enumerate(state["execution_plan"]):
-            if not original["write"]:
-                continue
-            async with session_factory() as session:
-                member = await get_membership(session, UUID(state["shop_id"]), state["user_id"])
-                if member is None:
-                    errors.append("Shop access was removed before confirmation.")
-                    break
+        async with session_factory() as session:
+            session.info["defer_commit"] = True
+            member = await get_membership(session, UUID(state["shop_id"]), state["user_id"])
+            if member is None:
+                errors.append("Shop access was removed before confirmation.")
+            for index, original in enumerate(state["execution_plan"]):
+                if errors or not original["write"]:
+                    continue
                 try:
+                    # Recheck the exact proposal even when the user edited one
+                    # field; an unrelated price or product change needs a new preview.
+                    fresh = await prepare_intent(
+                        session, UUID(state["shop_id"]), member,
+                        ExtractedIntent.model_validate(original["intent"]),
+                    )
+                    if fresh["data"] != original["data"]:
+                        raise ValueError("Business data changed after preview. Please submit the command again.")
                     intent = apply_edit(ExtractedIntent.model_validate(original["intent"]), edits.get(index))
                     current = await prepare_intent(session, UUID(state["shop_id"]), member, intent)
-                    if index not in edits and current["data"] != original["data"]:
-                        raise ValueError("Business data changed after preview. Please submit the command again.")
                     result = await execute_step(session, UUID(state["shop_id"]), member,
                                                 UUID(state["request_id"]), UUID(state["conversation_id"]),
                                                 index, current)
-                    results.append({"write": True, "kind": original["kind"], "data": result})
+                    results.append({"write": True, "kind": original["kind"],
+                                    "label": current["label"], "data": result})
                 except (ValueError, HTTPException) as exc:
                     errors.append(exc.detail if isinstance(exc, HTTPException) else str(exc))
-                    break
+            if errors:
+                await session.rollback()
+                results = read_results
+            else:
+                await session.commit()
         return {"tool_results": results, "validation_errors": errors,
-                "execution_status": "partial" if errors and any(row.get("write") for row in results) else "failed" if errors else "completed"}
+                "execution_status": "failed" if errors else "completed"}
 
     def respond(state: AssistantState) -> dict:
         return {"response_payload": summarize(state)}

@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, CircleHelp, Maximize2, MessageCircle, Plus, RotateCcw, Send, Square, Volume2, VolumeX, X } from "lucide-react";
 import { businessApi, businessStream, type Shop } from "@/lib/api-client";
 import { useAssistantSpeech } from "@/lib/use-assistant-speech";
@@ -67,6 +68,18 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
   const messagesRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const speech = useAssistantSpeech();
+  const queryClient = useQueryClient();
+
+  async function refreshBusinessData() {
+    const scopedKeys = new Set([
+      "dashboard-recent-sales", "forecasts", "purchase-plan", "planner-products",
+      "notification-inbox", "notification-preferences",
+    ]);
+    await queryClient.invalidateQueries({ predicate: query =>
+      (query.queryKey[0] === "business" && query.queryKey[1] === shopId) ||
+      (scopedKeys.has(String(query.queryKey[0])) && query.queryKey[1] === shopId),
+    });
+  }
 
   async function refresh(conversationId?: string) {
     const [items, current] = await Promise.all([
@@ -128,9 +141,10 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
   async function sendMessage(event?: FormEvent, suggested?: string) {
     event?.preventDefault();
     const message = (suggested ?? text).trim();
-    if (!message || busy || detail?.pending) return;
+    if (!message || busy) return;
     speech.stop();
     setBusy(true); setError(""); setStreaming(""); setText("");
+    let operationFinished = false;
     try {
       let id = selected;
       if (!id) {
@@ -140,17 +154,23 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
       setDetail(current => current ? { ...current, messages: [...current.messages, { id: crypto.randomUUID(), role: "user", content: message, cards: [] }] } : current);
       let spokenText = "";
       let spokenLanguage = "";
+      let completed = false;
       await businessStream(`${apiRoot}/conversations/${id}/messages/stream`, { request_id: crypto.randomUUID(), text: message }, (name, payload) => {
         if (name === "delta") setStreaming(value => value + String(payload.text ?? ""));
         if (name === "error") throw new Error(String(payload.detail ?? "Assistant request failed"));
-        if (name === "done") { spokenText = String(payload.text ?? ""); spokenLanguage = String(payload.language ?? ""); }
+        if (name === "done") { spokenText = String(payload.text ?? ""); spokenLanguage = String(payload.language ?? ""); completed = payload.status === "completed"; }
       });
-      await refresh(id);
+      operationFinished = true;
+      const sync = await Promise.allSettled([refresh(id), ...(completed ? [refreshBusinessData()] : [])]);
+      if (sync.some(result => result.status === "rejected")) {
+        setError(hindi ? "जवाब दर्ज हो गया, लेकिन पेज ताज़ा नहीं हो सका। फिर से खोलें।" : "The response was saved, but the page could not refresh. Reopen it to see current data.");
+      }
+      setEdits({});
       setStreaming("");
       if (spokenText) speech.speak(spokenText, spokenLanguage);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
-      setText(message);
+      if (!operationFinished) setText(message);
       if (selected) await refresh(selected).catch(() => undefined);
     } finally { setBusy(false); }
   }
@@ -170,10 +190,15 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
     if (!selected || !detail?.pending || busy) return;
     setBusy(true); setError("");
     try {
-      const response = await businessApi<{ text: string; language?: string }>(`${apiRoot}/conversations/${selected}/requests/${detail.pending.request_id}/resume`, {
+      const response = await businessApi<{ text: string; language?: string; status: string }>(`${apiRoot}/conversations/${selected}/requests/${detail.pending.request_id}/resume`, {
         method: "POST", body: JSON.stringify({ decision, edits: decision === "approve" ? Object.values(edits).filter(item => Object.keys(item).length > 1) : [] }),
       });
-      setEdits({}); await refresh(selected);
+      setEdits({});
+      const sync = await Promise.allSettled([refresh(selected),
+        ...(response.status === "completed" ? [refreshBusinessData()] : [])]);
+      if (sync.some(result => result.status === "rejected")) {
+        setError(hindi ? "बदलाव दर्ज हो गया, लेकिन पेज ताज़ा नहीं हो सका। फिर से खोलें।" : "The decision was saved, but the page could not refresh. Reopen it to see current data.");
+      }
       speech.speak(response.text, response.language);
     } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
     finally { setBusy(false); }
@@ -199,8 +224,8 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
             <div className="mt-3 space-y-3">{detail.pending.steps.map(step => <div key={step.index} className="rounded-xl border border-amber-200 bg-white p-3">
               <p className="font-semibold">{step.label}</p>
               <div className="mt-2 flex flex-wrap gap-2">
-                {step.kind !== "stock_receipt" && <label className="text-xs text-slate-600">{hindi ? "राशि" : "Amount"} (₹)<input aria-label={`${hindi ? "राशि" : "Amount"} ${step.index + 1}`} type="number" min="0.01" step="0.01" defaultValue={step.total ?? String(step.data.amount ?? "")} onChange={event => updateEdit(step.index, "amount", event.target.value)} className={`mt-1 block w-28 ${field}`} /></label>}
-                {(step.kind === "sale" || step.kind === "stock_receipt") && step.items?.length === 1 && <label className="text-xs text-slate-600">{hindi ? "मात्रा" : "Quantity"}<input aria-label={`${hindi ? "मात्रा" : "Quantity"} ${step.index + 1}`} type="number" min="0.001" step="0.001" defaultValue={step.items[0].quantity} onChange={event => updateEdit(step.index, "quantity", event.target.value)} className={`mt-1 block w-28 ${field}`} /></label>}
+                {!["stock_receipt", "stock_adjustment", "sale_reverse", "expense_reverse"].includes(step.kind) && <label className="text-xs text-slate-600">{hindi ? "राशि" : "Amount"} (₹)<input aria-label={`${hindi ? "राशि" : "Amount"} ${step.index + 1}`} type="number" min="0.01" step="0.01" defaultValue={step.total ?? String(step.data.amount ?? "")} onChange={event => updateEdit(step.index, "amount", event.target.value)} className={`mt-1 block w-28 ${field}`} /></label>}
+                {(step.kind === "sale" || step.kind === "stock_receipt" || step.kind === "stock_adjustment" || step.kind === "purchase_create") && step.items?.length === 1 && <label className="text-xs text-slate-600">{hindi ? "मात्रा" : "Quantity"}<input aria-label={`${hindi ? "मात्रा" : "Quantity"} ${step.index + 1}`} type="number" min="0.001" step="0.001" defaultValue={step.items[0].quantity} onChange={event => updateEdit(step.index, "quantity", event.target.value)} className={`mt-1 block w-28 ${field}`} /></label>}
                 {["sale", "credit_repayment", "supplier_payment"].includes(step.kind) && <label className="text-xs text-slate-600">{hindi ? "भुगतान" : "Payment"}<select aria-label={`${hindi ? "भुगतान" : "Payment"} ${step.index + 1}`} defaultValue="" onChange={event => updateEdit(step.index, "payment_method", event.target.value)} className={`mt-1 block ${field}`}><option value="">{hindi ? "सुझाव रखें" : "Keep proposed"}</option><option value="cash">{hindi ? "नकद" : "Cash"}</option><option value="upi">UPI</option>{step.kind === "sale" && <option value="credit">{hindi ? "उधार" : "Credit"}</option>}</select></label>}
               </div>
             </div>)}</div>
@@ -220,8 +245,8 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
             : (hindi ? "बोलकर लिखने के लिए संदेश बॉक्स चुनें।" : "Focus the message box to dictate with Wispr Flow.")}</p>}
         </div>
         <form onSubmit={event => sendMessage(event)} className={`flex items-end gap-2 ${compact ? "p-3" : "p-4"}`}>
-          <div className="min-w-0 flex-1"><label htmlFor="assistant-message" className="mb-1 block text-sm font-semibold">{hindi ? "आपका संदेश" : "Your message"}</label><textarea ref={inputRef} id="assistant-message" value={text} onChange={event => setText(event.target.value)} onFocus={() => setInputFocused(true)} onBlur={() => setInputFocused(false)} onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); sendMessage(); } }} disabled={busy || !!detail?.pending} maxLength={2000} rows={compact ? 2 : 3} placeholder={detail?.pending ? (hindi ? "सुझाव मंज़ूर या अस्वीकार करें" : "Approve or reject the proposed changes") : (hindi ? "यहाँ बोलकर या टाइप करके लिखें…" : "Dictate with Wispr Flow or type here…")} aria-describedby="voice-review-hint" className={`${compact ? "min-h-16" : "min-h-24"} w-full resize-y text-base ${field}`} /><p id="voice-review-hint" className="mt-1 text-xs text-slate-600">{hindi ? "भेजने से पहले लिखे हुए शब्द और राशि जाँचें। Ctrl+Enter से भेजें।" : "Review the text and amounts before sending. Press Ctrl+Enter to send."}</p></div>
-          <button type="submit" disabled={busy || !text.trim() || !!detail?.pending} className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-[#065f46] text-white disabled:opacity-50" aria-label={hindi ? "संदेश भेजें" : "Send message"}><Send size={19} /></button>
+          <div className="min-w-0 flex-1"><label htmlFor="assistant-message" className="mb-1 block text-sm font-semibold">{hindi ? "आपका संदेश" : "Your message"}</label><textarea ref={inputRef} id="assistant-message" value={text} onChange={event => setText(event.target.value)} onFocus={() => setInputFocused(true)} onBlur={() => setInputFocused(false)} onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); sendMessage(); } }} disabled={busy} maxLength={2000} rows={compact ? 2 : 3} placeholder={detail?.pending ? (hindi ? "मंज़ूर करें, रद्द करें या मात्रा बदलें…" : "Confirm, cancel, or change the quantity…") : (hindi ? "यहाँ बोलकर या टाइप करके लिखें…" : "Dictate with Wispr Flow or type here…")} aria-describedby="voice-review-hint" className={`${compact ? "min-h-16" : "min-h-24"} w-full resize-y text-base ${field}`} /><p id="voice-review-hint" className="mt-1 text-xs text-slate-600">{hindi ? "भेजने से पहले लिखे हुए शब्द और राशि जाँचें। Ctrl+Enter से भेजें।" : "Review the text and amounts before sending. Press Ctrl+Enter to send."}</p></div>
+          <button type="submit" disabled={busy || !text.trim()} className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-[#065f46] text-white disabled:opacity-50" aria-label={hindi ? "संदेश भेजें" : "Send message"}><Send size={19} /></button>
         </form>
       </section>
     </main>

@@ -56,6 +56,7 @@ export async function businessStream(path: string, body: object,
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let completed = false;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -66,10 +67,14 @@ export async function businessStream(path: string, body: object,
       buffer = buffer.slice(boundary + 2);
       const name = raw.split("\n").find(line => line.startsWith("event: "))?.slice(7) ?? "message";
       const data = raw.split("\n").find(line => line.startsWith("data: "))?.slice(6);
-      if (data) onEvent(name, JSON.parse(data));
+      if (data) {
+        onEvent(name, JSON.parse(data));
+        if (name === "done") completed = true;
+      }
       boundary = buffer.indexOf("\n\n");
     }
   }
+  if (!completed) throw new Error("Assistant connection ended before a result was received.");
 }
 
 export type Shop = {

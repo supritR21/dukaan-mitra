@@ -6,8 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Language = Literal["en", "hi", "hinglish"]
 IntentKind = Literal[
-    "sale", "stock_receipt", "credit_charge", "credit_repayment", "expense",
-    "supplier_payment", "sales_summary", "profit", "top_product", "inventory", "low_stock",
+    "sale", "sale_reverse", "stock_receipt", "stock_adjustment", "credit_charge", "credit_repayment", "expense", "expense_reverse",
+    "supplier_payment", "purchase_create", "sales_summary", "profit", "top_product", "inventory", "low_stock",
     "expiring", "credit_balance", "supplier_prices", "purchase_spending", "forecast", "purchase_plan", "clarify",
 ]
 
@@ -17,6 +17,7 @@ class ProductMention(BaseModel):
     name: str
     quantity: Decimal | None = None
     unit: str | None = None
+    unit_cost: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
 
 
 class ExtractedIntent(BaseModel):
@@ -26,9 +27,11 @@ class ExtractedIntent(BaseModel):
     product_name: str | None = None
     customer_name: str | None = None
     supplier_name: str | None = None
+    record_id: UUID | None = None
     amount: Decimal | None = None
     payment_method: Literal["cash", "upi", "credit"] | None = None
     category: str | None = None
+    adjustment_reason: Literal["count_correction", "damage", "wastage", "return"] | None = None
     period: Literal["today", "month"] | None = None
     horizon_days: Literal[7, 14, 30] | None = None
     objective: Literal["profit", "revenue", "essential", "low_risk"] | None = None
