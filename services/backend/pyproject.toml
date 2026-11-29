@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=75,<81"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dukaan-mitra-backend"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "fastapi==0.115.12",
+  "uvicorn==0.34.2",
+  "pydantic-settings==2.8.1",
+  "sqlalchemy[asyncio]==2.0.40",
+  "asyncpg==0.30.0",
+  "redis==6.4.0",
+  "alembic==1.15.2",
+  "PyJWT[crypto]==2.10.1",
+  "httpx==0.28.1",
+  "langgraph==1.2.24",
+  "langgraph-checkpoint-postgres==3.2.1",
+  "openai==3.60.0",
+  "psycopg[binary,pool]==3.3.9",
+  "ortools==9.15.6755",
+  "celery[redis]==5.7.0",
+  "python-dateutil==2.9.0.post0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==8.3.5", "ruff==0.11.4"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
