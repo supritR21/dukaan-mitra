@@ -3,7 +3,7 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import Papa from "papaparse";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BarChart3, Bell, Boxes, Calculator, CreditCard, LayoutDashboard, Menu, MessageCircle, Package, ReceiptText, ShoppingCart, TrendingUp, Truck, Users } from "lucide-react";
 import { businessApi, businessHtml, type Product, type Shop } from "@/lib/api-client";
 import { BusinessDashboard, SalesChart, type BusinessSummary, type InventoryAlerts } from "@/components/business-dashboard";
@@ -37,6 +37,9 @@ const tabs = [
 const input = "w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm";
 const button = "rounded-xl bg-teal-800 px-4 py-2 font-semibold text-white disabled:opacity-50";
 const secondary = "rounded-xl border border-teal-300 px-4 py-2 font-semibold text-teal-900 disabled:opacity-50";
+const lookupPageSize = 50;
+const activityPageSize = 25;
+const nextPage = <T,>(last: T[], pages: T[][], size: number) => last.length === size ? pages.length * size : undefined;
 const emptyLine = (): Line => ({ product_id: "", quantity: "1", unit_price: "", unit_cost: "", expiry_date: "" });
 const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 const optional = (value: string) => value || null;
@@ -44,6 +47,10 @@ const dateLabel = (value: string) => new Date(value).toLocaleDateString("en-IN",
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-7"><h2 className="text-xl font-bold">{title}</h2><div className="mt-5">{children}</div></section>;
+}
+
+function MoreButton({ label, loading, onClick }: { label: string; loading: boolean; onClick: () => void }) {
+  return <button type="button" disabled={loading} onClick={onClick} className={`${secondary} text-sm`}>{loading ? "Loading…" : label}</button>;
 }
 
 export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; section: BusinessSection }) {
@@ -65,17 +72,37 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
   const [reportCategory, setReportCategory] = useState("");
   const [priceProduct, setPriceProduct] = useState("");
   const queryPrefix = ["business", shopId];
+  const needsCategories = tab === "overview" || tab === "reports" || tab === "products";
+  const needsProducts = ["products", "inventory", "sales", "suppliers", "purchases"].includes(tab);
+  const needsSuppliers = tab === "suppliers" || tab === "purchases";
+  const needsCustomers = tab === "sales" || tab === "credit";
   const shopQuery = useQuery({ queryKey: [...queryPrefix, "shop"], queryFn: () => businessApi<Shop>(root) });
-  const categoriesQuery = useQuery({ queryKey: [...queryPrefix, "categories"], queryFn: () => businessApi<Category[]>(`${root}/categories`) });
-  const productsQuery = useQuery({ queryKey: [...queryPrefix, "products"], queryFn: () => businessApi<Product[]>(`${root}/products?limit=500`) });
-  const suppliersQuery = useQuery({ queryKey: [...queryPrefix, "suppliers"], queryFn: () => businessApi<Supplier[]>(`${root}/suppliers?limit=500`) });
-  const customersQuery = useQuery({ queryKey: [...queryPrefix, "customers"], queryFn: () => businessApi<Customer[]>(`${root}/customers?limit=500`) });
-  const batchesQuery = useQuery({ queryKey: [...queryPrefix, "batches"], queryFn: () => businessApi<Batch[]>(`${root}/inventory/batches?limit=500`) });
-  const stockQuery = useQuery({ queryKey: [...queryPrefix, "stock"], queryFn: () => businessApi<Stock[]>(`${root}/inventory`) });
-  const salesQuery = useQuery({ queryKey: [...queryPrefix, "sales"], queryFn: () => businessApi<Sale[]>(`${root}/sales?limit=100`) });
-  const expensesQuery = useQuery({ queryKey: [...queryPrefix, "expenses"], queryFn: () => businessApi<Expense[]>(`${root}/expenses?limit=100`) });
-  const purchasesQuery = useQuery({ queryKey: [...queryPrefix, "purchases"], queryFn: () => businessApi<Purchase[]>(`${root}/purchases?limit=100`) });
-  const balancesQuery = useQuery({ queryKey: [...queryPrefix, "balances"], queryFn: () => businessApi<Balance[]>(`${root}/credit/balances`) });
+  const categoriesQuery = useQuery({ queryKey: [...queryPrefix, "categories"], queryFn: () => businessApi<Category[]>(`${root}/categories`), enabled: needsCategories });
+  const productsQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "products"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Product[]>(`${root}/products?limit=${lookupPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, lookupPageSize), enabled: needsProducts });
+  const suppliersQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "suppliers"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Supplier[]>(`${root}/suppliers?limit=${lookupPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, lookupPageSize), enabled: needsSuppliers });
+  const customersQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "customers"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Customer[]>(`${root}/customers?limit=${lookupPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, lookupPageSize), enabled: needsCustomers });
+  const batchesQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "batches"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Batch[]>(`${root}/inventory/batches?limit=${lookupPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, lookupPageSize), enabled: tab === "inventory" });
+  const stockQuery = useQuery({ queryKey: [...queryPrefix, "stock"], queryFn: () => businessApi<Stock[]>(`${root}/inventory`), enabled: tab === "inventory" });
+  const salesQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "sales"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Sale[]>(`${root}/sales?limit=${activityPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, activityPageSize), enabled: tab === "sales" });
+  const expensesQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "expenses"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Expense[]>(`${root}/expenses?limit=${activityPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, activityPageSize), enabled: tab === "expenses" });
+  const purchasesQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "purchases"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Purchase[]>(`${root}/purchases?limit=${activityPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, activityPageSize), enabled: tab === "purchases" });
+  const balancesQuery = useInfiniteQuery({ queryKey: [...queryPrefix, "balances"], initialPageParam: 0,
+    queryFn: ({ pageParam }) => businessApi<Balance[]>(`${root}/credit/balances?limit=${lookupPageSize}&offset=${pageParam}`),
+    getNextPageParam: (last, pages) => nextPage(last, pages, lookupPageSize), enabled: tab === "credit" });
   const params = new URLSearchParams();
   if (appliedStart) params.set("start_date", appliedStart);
   if (appliedEnd) params.set("end_date", appliedEnd);
@@ -86,14 +113,17 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
     enabled: tab === "overview" || tab === "reports",
   });
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const summaryIsToday = !appliedCategory && appliedStart === today && appliedEnd === today;
+  const summaryIsMonth = !appliedCategory && (!appliedStart || appliedStart === `${today.slice(0, 7)}-01`)
+    && (!appliedEnd || appliedEnd === today);
   const todayQuery = useQuery({
     queryKey: [...queryPrefix, "today", today],
     queryFn: () => businessApi<BusinessSummary>(`${root}/analytics/summary?start_date=${today}&end_date=${today}`),
-    enabled: tab === "overview",
+    enabled: tab === "overview" && !summaryIsToday,
   });
   const monthQuery = useQuery({
     queryKey: [...queryPrefix, "month"], queryFn: () => businessApi<BusinessSummary>(`${root}/analytics/summary`),
-    enabled: tab === "overview",
+    enabled: tab === "overview" && !summaryIsMonth,
   });
   const alertsQuery = useQuery({
     queryKey: [...queryPrefix, "alerts"], queryFn: () => businessApi<InventoryAlerts>(`${root}/inventory/alerts`),
@@ -110,28 +140,34 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
   });
   const shop = shopQuery.data;
   const categories = categoriesQuery.data ?? [];
-  const products = productsQuery.data ?? [];
-  const suppliers = suppliersQuery.data ?? [];
-  const customers = customersQuery.data ?? [];
-  const batches = batchesQuery.data ?? [];
+  const products = productsQuery.data?.pages.flat() ?? [];
+  const suppliers = suppliersQuery.data?.pages.flat() ?? [];
+  const customers = customersQuery.data?.pages.flat() ?? [];
+  const batches = batchesQuery.data?.pages.flat() ?? [];
   const stock = stockQuery.data ?? [];
-  const sales = salesQuery.data ?? [];
-  const expenses = expensesQuery.data ?? [];
-  const purchases = purchasesQuery.data ?? [];
-  const balances = balancesQuery.data ?? [];
+  const sales = salesQuery.data?.pages.flat() ?? [];
+  const expenses = expensesQuery.data?.pages.flat() ?? [];
+  const purchases = purchasesQuery.data?.pages.flat() ?? [];
+  const balances = balancesQuery.data?.pages.flat() ?? [];
   const summary = summaryQuery.data;
+  const todaySummary = summaryIsToday ? summary : todayQuery.data;
+  const month = summaryIsMonth ? summary : monthQuery.data;
   const language = selectedLanguage ?? (shop?.preferred_language === "hi" ? "hi" : "en");
   const t = (text: string) => translate(language, text);
-  const queries = [shopQuery, categoriesQuery, productsQuery, suppliersQuery, customersQuery, batchesQuery,
-    stockQuery, salesQuery, expensesQuery, purchasesQuery, balancesQuery];
-  const loading = queries.some(query => query.isPending) || ((tab === "overview" || tab === "reports") && summaryQuery.isPending)
-    || (tab === "overview" && (todayQuery.isPending || monthQuery.isPending || alertsQuery.isPending));
-  const queryError = queries.find(query => query.error)?.error
-    ?? ((tab === "overview" || tab === "reports") ? summaryQuery.error : null)
-    ?? (tab === "overview" ? (todayQuery.error ?? monthQuery.error ?? alertsQuery.error) : null)
-    ?? (tab === "inventory" ? alertsQuery.error : null)
-    ?? (tab === "suppliers" ? quotesQuery.error : null)
-    ?? (tab === "credit" ? overdueQuery.error : null);
+  const queries = [shopQuery, ...(needsCategories ? [categoriesQuery] : []), ...(needsProducts ? [productsQuery] : []),
+    ...(needsSuppliers ? [suppliersQuery] : []), ...(needsCustomers ? [customersQuery] : []),
+    ...(tab === "inventory" ? [batchesQuery, stockQuery] : []),
+    ...(tab === "sales" ? [salesQuery] : []), ...(tab === "expenses" ? [expensesQuery] : []),
+    ...(tab === "purchases" ? [purchasesQuery] : []), ...(tab === "credit" ? [balancesQuery] : []),
+    ...(tab === "overview" || tab === "reports" ? [summaryQuery] : []),
+    ...(tab === "overview" && !summaryIsToday ? [todayQuery] : []),
+    ...(tab === "overview" ? [alertsQuery] : []),
+    ...(tab === "overview" && !summaryIsMonth ? [monthQuery] : [])];
+  const loading = queries.some(query => query.isPending);
+  const queryError = [...queries, ...(tab === "inventory" ? [alertsQuery] : []),
+    ...(tab === "credit" ? [overdueQuery] : []),
+    ...(tab === "suppliers" && priceProduct ? [quotesQuery] : [])].find(query => query.error)?.error
+    ?? null;
 
   useEffect(() => {
     const saved = window.localStorage.getItem(`dukaan-language-${shopId}`);
@@ -368,9 +404,15 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
     </details>
     {(error || queryError) && <div role="alert" className="mt-5 rounded-xl bg-red-50 p-4 text-red-800"><p>{error || (queryError instanceof Error ? queryError.message : "Could not load shop data.")}</p>{queryError && <button type="button" onClick={() => void refresh()} className="mt-2 font-semibold underline">{t("Retry")}</button>}</div>}
     {notice && <p role="status" className="mt-5 rounded-xl bg-emerald-50 p-4 text-emerald-900">{notice}</p>}
+    {(productsQuery.hasNextPage && needsProducts || suppliersQuery.hasNextPage && needsSuppliers || customersQuery.hasNextPage && needsCustomers || batchesQuery.hasNextPage && tab === "inventory") && <div className="mt-4 flex flex-wrap gap-2" aria-label="Load more choices">
+      {productsQuery.hasNextPage && needsProducts && <MoreButton label={language === "hi" ? "और उत्पाद दिखाएँ" : "Load more products"} loading={productsQuery.isFetchingNextPage} onClick={() => void productsQuery.fetchNextPage()} />}
+      {suppliersQuery.hasNextPage && needsSuppliers && <MoreButton label={language === "hi" ? "और आपूर्तिकर्ता दिखाएँ" : "Load more suppliers"} loading={suppliersQuery.isFetchingNextPage} onClick={() => void suppliersQuery.fetchNextPage()} />}
+      {customersQuery.hasNextPage && needsCustomers && <MoreButton label={language === "hi" ? "और ग्राहक दिखाएँ" : "Load more customers"} loading={customersQuery.isFetchingNextPage} onClick={() => void customersQuery.fetchNextPage()} />}
+      {batchesQuery.hasNextPage && tab === "inventory" && <MoreButton label={language === "hi" ? "और बैच दिखाएँ" : "Load more batches"} loading={batchesQuery.isFetchingNextPage} onClick={() => void batchesQuery.fetchNextPage()} />}
+    </div>}
     {(tab === "overview" || tab === "reports") && <Section title={t("Date range")}><form onSubmit={event => { event.preventDefault(); if (reportStart && reportEnd && reportStart > reportEnd) { setError("From date must be before To date."); return; } setError(""); setAppliedStart(reportStart); setAppliedEnd(reportEnd); setAppliedCategory(reportCategory); }} className="flex flex-wrap items-end gap-3"><label className="text-sm">{t("From")}<input type="date" value={reportStart} onChange={event => setReportStart(event.target.value)} className={`mt-1 ${input}`} /></label><label className="text-sm">{t("To")}<input type="date" value={reportEnd} onChange={event => setReportEnd(event.target.value)} className={`mt-1 ${input}`} /></label><label className="min-w-40 text-sm">{t("Category")}<select value={reportCategory} onChange={event => setReportCategory(event.target.value)} className={`mt-1 ${input}`}><option value="">{t("All categories")}</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><button className={button}>{t("Apply filters")}</button><button type="button" className={secondary} onClick={() => { setReportStart(""); setReportEnd(""); setReportCategory(""); setAppliedStart(""); setAppliedEnd(""); setAppliedCategory(""); }}>{t("Clear filters")}</button></form><p className="mt-2 text-xs text-slate-500">{summary ? `${summary.start_date} – ${summary.end_date}` : ""}</p></Section>}
     <div className="mt-6 space-y-6">
-      {tab === "overview" && summary && todayQuery.data && monthQuery.data && alertsQuery.data && <BusinessDashboard shopId={shopId} today={todayQuery.data} month={monthQuery.data} range={summary} alerts={alertsQuery.data} language={language} />}
+      {tab === "overview" && summary && todaySummary && month && alertsQuery.data && <BusinessDashboard shopId={shopId} today={todaySummary} month={month} range={summary} alerts={alertsQuery.data} language={language} />}
       {tab === "products" && <><Section title={t("Add category")}><form onSubmit={submitCategory} className="flex flex-wrap gap-3"><label className="min-w-52 flex-1 text-sm">{t("Category name")}<input required name="name" className={`mt-1 ${input}`} /></label><button disabled={busy} className={button}>{t("Add category")}</button></form><p className="mt-3 text-sm text-slate-600">{categories.map(category => category.name).join(" · ") || "No categories yet"}</p></Section>
         <Section title={t("Add product")}><form onSubmit={submitProduct} className="grid gap-3 md:grid-cols-3"><label className="text-sm">{t("SKU")}<input required name="sku" className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Name")}<input required name="name" className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Category")}<select name="category_id" className={`mt-1 ${input}`}><option value="">{t("No category")}</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><label className="text-sm">{t("Unit")}<input required name="unit" defaultValue="piece" className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Purchase price")} ₹<input required name="purchase_price" type="number" min="0" step="0.01" className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Selling price")} ₹<input required name="selling_price" type="number" min="0" step="0.01" className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Minimum stock")}<input required name="minimum_stock" type="number" min="0" step="0.001" defaultValue="0" className={`mt-1 ${input}`} /></label><button disabled={busy} className={button}>{t("Create product")}</button></form></Section>
         <Section title={t("Product catalog")}><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead><tr><th className="p-2">{t("Product")}</th><th className="p-2">{t("SKU")}</th><th className="p-2">{t("Stock")}</th><th className="p-2">{t("Prices")}</th><th className="p-2">{t("Status")}</th><th className="p-2"></th></tr></thead><tbody>{products.map(product => <tr key={product.id} className="border-t"><td className="p-2 font-medium">{product.name}</td><td className="p-2">{product.sku}</td><td className="p-2">{product.quantity} {product.unit}</td><td className="p-2">₹{product.purchase_price} / ₹{product.selling_price}</td><td className="p-2">{product.active === false ? "Inactive" : "Active"}</td><td className="p-2"><button type="button" onClick={() => setEditingProduct(product)} className="text-teal-800 underline">{t("Edit")}</button></td></tr>)}</tbody></table></div>{products.length === 0 && <p className="text-slate-500">{t("No products yet.")}</p>}{editingProduct && <form key={editingProduct.id} onSubmit={saveProduct} className="mt-5 grid gap-3 rounded-xl bg-slate-50 p-4 md:grid-cols-3"><h3 className="md:col-span-3 font-semibold">Edit {editingProduct.name}</h3><label className="text-sm">{t("Name")}<input required name="name" defaultValue={editingProduct.name} className={`mt-1 ${input}`} /></label><label className="text-sm">{t("SKU")}<input required name="sku" defaultValue={editingProduct.sku} className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Category")}<select name="category_id" defaultValue={editingProduct.category_id ?? ""} className={`mt-1 ${input}`}><option value="">{t("No category")}</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><label className="text-sm">{t("Unit")}<input required name="unit" defaultValue={editingProduct.unit} className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Purchase price")} ₹<input required name="purchase_price" type="number" min="0" step="0.01" defaultValue={editingProduct.purchase_price} className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Selling price")} ₹<input required name="selling_price" type="number" min="0" step="0.01" defaultValue={editingProduct.selling_price} className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Minimum stock")}<input required name="minimum_stock" type="number" min="0" step="0.001" defaultValue={editingProduct.minimum_stock ?? "0"} className={`mt-1 ${input}`} /></label><label className="text-sm">{t("Status")}<select name="active" defaultValue={String(editingProduct.active !== false)} className={`mt-1 ${input}`}><option value="true">{t("Active")}</option><option value="false">{t("Inactive")}</option></select></label><div className="flex gap-2"><button disabled={busy} className={button}>{t("Save")}</button><button type="button" onClick={() => setEditingProduct(null)} className={secondary}>{t("Cancel")}</button></div></form>}</Section></>}
@@ -410,6 +452,10 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
           <Section title={t("Daily sales")}>{summary.daily_trend.length ? summary.daily_trend.map(row => <p key={row.date} className="flex justify-between gap-3 border-b py-2 text-sm"><span>{row.date} · {row.sales_count}</span><span>₹{row.revenue}</span></p>) : <p className="text-sm text-slate-500">{t("No sales in this period.")}</p>}</Section>
         </div>
       </>}
+      {tab === "sales" && salesQuery.hasNextPage && <MoreButton label={language === "hi" ? "और बिक्री दिखाएँ" : "Load more sales"} loading={salesQuery.isFetchingNextPage} onClick={() => void salesQuery.fetchNextPage()} />}
+      {tab === "expenses" && expensesQuery.hasNextPage && <MoreButton label={language === "hi" ? "और खर्च दिखाएँ" : "Load more expenses"} loading={expensesQuery.isFetchingNextPage} onClick={() => void expensesQuery.fetchNextPage()} />}
+      {tab === "purchases" && purchasesQuery.hasNextPage && <MoreButton label={language === "hi" ? "और खरीद दिखाएँ" : "Load more purchases"} loading={purchasesQuery.isFetchingNextPage} onClick={() => void purchasesQuery.fetchNextPage()} />}
+      {tab === "credit" && balancesQuery.hasNextPage && <MoreButton label={language === "hi" ? "और बकाया दिखाएँ" : "Load more balances"} loading={balancesQuery.isFetchingNextPage} onClick={() => void balancesQuery.fetchNextPage()} />}
     </div>
     </div>
   </main>;

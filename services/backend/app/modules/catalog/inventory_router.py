@@ -60,7 +60,7 @@ async def list_batches(
     query = select(InventoryBatch).where(InventoryBatch.shop_id == shop_id)
     if product_id:
         query = query.where(InventoryBatch.product_id == product_id)
-    rows = (await session.scalars(query.order_by(InventoryBatch.received_at.desc()).limit(limit).offset(offset))).all()
+    rows = (await session.scalars(query.order_by(InventoryBatch.received_at.desc(), InventoryBatch.id.desc()).limit(limit).offset(offset))).all()
     return [batch_payload(row) for row in rows]
 
 

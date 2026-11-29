@@ -54,7 +54,7 @@ async def list_suppliers(
     _member: ShopMembership = Depends(get_shop_membership),
     session: AsyncSession = Depends(get_session),
 ):
-    rows = (await session.scalars(select(Supplier).where(Supplier.shop_id == shop_id).order_by(Supplier.name).limit(limit).offset(offset))).all()
+    rows = (await session.scalars(select(Supplier).where(Supplier.shop_id == shop_id).order_by(Supplier.name, Supplier.id).limit(limit).offset(offset))).all()
     return [supplier_payload(row) for row in rows]
 
 
@@ -157,7 +157,7 @@ async def list_customers(
     _member: ShopMembership = Depends(get_shop_membership),
     session: AsyncSession = Depends(get_session),
 ):
-    rows = (await session.scalars(select(Customer).where(Customer.shop_id == shop_id).order_by(Customer.name).limit(limit).offset(offset))).all()
+    rows = (await session.scalars(select(Customer).where(Customer.shop_id == shop_id).order_by(Customer.name, Customer.id).limit(limit).offset(offset))).all()
     return [customer_payload(row) for row in rows]
 
 

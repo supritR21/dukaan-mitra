@@ -1,6 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -63,6 +63,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.exception("Unhandled request error", extra={"request_id": request_id})
             response = JSONResponse(status_code=500, content={"error": "internal_error", "request_id": request_id})
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and response.status_code < 400:
+            parts = request.url.path.split("/")
+            if len(parts) >= 5 and parts[1:4] == ["api", "v1", "shops"]:
+                try:
+                    shop_id = UUID(parts[4])
+                    await request.app.state.redis.incr(f"analytics:version:{shop_id}")
+                except ValueError:
+                    pass
+                except Exception:
+                    logger.warning("Analytics cache invalidation failed", exc_info=True)
         response.headers["X-Request-ID"] = request_id
         return response
 

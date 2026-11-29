@@ -105,6 +105,8 @@ The Notifications inbox creates low-stock, near-expiry and overdue-credit alerts
 
 The backend now serializes financial retries with the same idempotency key before executing a write, limits authenticated API requests per user through Redis, and treats assistant history and catalog text as untrusted input. The Phase 10 smoke test checks concurrent sales, duplicate retries, expired stock, authorization, CORS, and rate limits against PostgreSQL and Redis. See [Phase 10 testing and security](docs/phase10-testing-security.md).
 
+The business workspace loads section data and long lists on demand. Analytics use database aggregation and a short-lived, shop-scoped Redis cache with write invalidation. See [Performance](docs/performance.md) for behavior and verification.
+
 ## Phase 11 production deployment
 
 A separate [production Compose file](docker-compose.production.yml) runs the app behind Caddy HTTPS with an external Neon-compatible PostgreSQL database. Copy [.env.production.example](.env.production.example) to a private `.env.production` on the Docker host. Follow the [deployment guide](docs/deployment-guide.md) for migrations, public authentication checks, optional services, and reproducible demo-account setup. The [demo runbook](docs/demo-runbook.md) walks through the five hackathon scenarios. The repository contains the deployment package; a live deployment still needs a domain, host access, and database credentials.

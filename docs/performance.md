@@ -1,0 +1,11 @@
+# Business workspace performance
+
+The business workspace requests only the data needed by the selected section. Its default overview shares one monthly analytics response between the date-range chart and monthly metrics. The same response is reused when filters exactly match today's or this month's default range. TanStack Query keeps responses for 30 seconds and invalidates shop queries after business writes.
+
+Products, suppliers, customers, inventory batches, credit balances, and recent activity load in pages. The first page contains 50 lookup records or 25 activity records. The interface offers **Load more** controls for additional choices and history. List endpoints sort by a unique ID after their display or date field so adjacent pages have a stable order. Large shops still need a search control for faster access to a specific product or customer; pagination alone does not provide that.
+
+The analytics summary calculates line discounts, product totals, daily totals, and expense categories in PostgreSQL instead of loading every sale and line item into Python. The discount allocation uses high-precision numeric division and rounds line costs to paise, matching the original accounting rules. Products tied at the top-ten cutoff now use a stable product-ID tie breaker.
+
+Redis caches only `/analytics/summary` responses for 60 seconds. Keys include the shop, resolved date range, category, and a per-shop version. Successful shop writes advance the version before the next request; rejected writes do not. Authentication and shop-membership checks still run before a cached response is returned. If Redis is unavailable, the API computes the summary from PostgreSQL. Direct database maintenance outside the API is reflected after the 60-second cache lifetime.
+
+Verification: run `npm run lint`, `npm run typecheck`, `npm run build`, `services/backend/.venv/Scripts/python.exe -m ruff check app tests`, and `services/backend/.venv/Scripts/python.exe -m pytest -q` from the appropriate workspace directories. The local before-and-after comparison covered 13 shop/date/category summaries with matching financial fields; a 730-day range on a 2,066-sale shop took roughly 43–51 ms after the change versus 63–104 ms before it on warm runs. These are local measurements, not a production latency guarantee.

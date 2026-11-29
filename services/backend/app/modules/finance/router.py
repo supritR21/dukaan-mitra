@@ -73,6 +73,8 @@ def overdue_amount(rows: list[CreditTransaction], now: datetime) -> tuple[Decima
 @router.get("/credit/balances")
 async def credit_balances(
     shop_id: UUID,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     _member: ShopMembership = Depends(get_shop_membership),
     session: AsyncSession = Depends(get_session),
 ):
@@ -81,7 +83,8 @@ async def credit_balances(
     ).outerjoin(
         CreditTransaction,
         (CreditTransaction.customer_id == Customer.id) & (CreditTransaction.shop_id == Customer.shop_id),
-    ).where(Customer.shop_id == shop_id).group_by(Customer.id, Customer.name).order_by(Customer.name))).all()
+    ).where(Customer.shop_id == shop_id).group_by(Customer.id, Customer.name)
+            .order_by(Customer.name, Customer.id).limit(limit).offset(offset))).all()
     return json_value([{"customer_id": customer_id, "customer_name": name, "outstanding": amount} for customer_id, name, amount in rows])
 
 
@@ -194,7 +197,7 @@ async def list_expenses(
         query = query.where(Expense.occurred_at < utc_or_now(end))
     if category:
         query = query.where(Expense.category == category)
-    rows = (await session.scalars(query.order_by(Expense.occurred_at.desc()).limit(limit).offset(offset))).all()
+    rows = (await session.scalars(query.order_by(Expense.occurred_at.desc(), Expense.id.desc()).limit(limit).offset(offset))).all()
     return [expense_payload(row) for row in rows]
 
 

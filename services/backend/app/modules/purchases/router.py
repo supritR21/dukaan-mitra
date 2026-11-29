@@ -101,7 +101,7 @@ async def list_purchases(
         query = query.where(Purchase.supplier_id == supplier_id)
     if status:
         query = query.where(Purchase.status == status)
-    rows = (await session.scalars(query.order_by(Purchase.created_at.desc()).limit(limit).offset(offset))).all()
+    rows = (await session.scalars(query.order_by(Purchase.created_at.desc(), Purchase.id.desc()).limit(limit).offset(offset))).all()
     return json_value([{
         "id": row.id, "supplier_id": row.supplier_id,
         "total_amount": row.total_amount, "status": row.status,

@@ -1,10 +1,12 @@
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+import json
+import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import Numeric, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session, get_shop_membership
@@ -16,6 +18,7 @@ from app.modules.sales.models import Payment, Sale, SaleItem
 from app.modules.shops.models import ShopMembership
 
 router = APIRouter(prefix="/shops/{shop_id}/analytics", tags=["analytics"])
+logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -48,59 +51,69 @@ async def calculate_summary(
         Category.shop_id == shop_id, Category.id == category_id
     )):
         raise HTTPException(status_code=404, detail="Category not found")
-    sales = (await session.scalars(select(Sale).where(
+    sales_scope = select(
+        Sale.id.label("sale_id"), Sale.total_amount, Sale.occurred_at,
+    ).where(
         Sale.shop_id == shop_id, Sale.status == "completed",
         Sale.occurred_at >= start, Sale.occurred_at < end,
-    ).order_by(Sale.occurred_at))).all()
-    sale_ids = [sale.id for sale in sales]
-    sale_by_id = {sale.id: sale for sale in sales}
-    items = []
-    if sale_ids:
-        items = (await session.execute(select(
-            SaleItem, Product.name, Product.category_id
-        ).join(Product, Product.id == SaleItem.product_id).where(
-            SaleItem.shop_id == shop_id, SaleItem.sale_id.in_(sale_ids),
-        ))).all()
-    subtotal_by_sale: dict[UUID, Decimal] = defaultdict(lambda: ZERO)
-    for item, _name, _category in items:
-        subtotal_by_sale[item.sale_id] += item.quantity * item.unit_price
+    ).cte("scoped_sales")
+    sales_count, shop_revenue = (await session.execute(select(
+        func.count(sales_scope.c.sale_id), func.coalesce(func.sum(sales_scope.c.total_amount), 0),
+    ))).one()
+    subtotals = select(
+        SaleItem.sale_id,
+        func.sum(SaleItem.quantity * SaleItem.unit_price).label("subtotal"),
+    ).join(sales_scope, sales_scope.c.sale_id == SaleItem.sale_id).where(
+        SaleItem.shop_id == shop_id,
+    ).group_by(SaleItem.sale_id).cte("sale_subtotals")
+    gross_line = SaleItem.quantity * SaleItem.unit_price
+    # Allocate a sale-level discount across its lines before category filtering.
+    net_line = case(
+        (subtotals.c.subtotal > 0,
+         cast(gross_line * sales_scope.c.total_amount, Numeric(60, 30))
+         / cast(subtotals.c.subtotal, Numeric(60, 30))),
+        else_=ZERO,
+    )
+    lines = select(
+        SaleItem.sale_id, SaleItem.product_id, Product.name, Product.category_id,
+        func.date(func.timezone("Asia/Kolkata", sales_scope.c.occurred_at)).label("sale_day"),
+        SaleItem.quantity.label("quantity"), net_line.label("revenue"),
+        func.round(SaleItem.quantity * SaleItem.unit_cost, 2).label("cost"),
+    ).join(sales_scope, sales_scope.c.sale_id == SaleItem.sale_id).join(
+        subtotals, subtotals.c.sale_id == SaleItem.sale_id,
+    ).join(Product, Product.id == SaleItem.product_id).where(
+        SaleItem.shop_id == shop_id,
+    ).cte("sale_lines")
+    selected_lines = lines.c.category_id == category_id if category_id else True
+    product_rows = (await session.execute(select(
+        lines.c.product_id, lines.c.name,
+        func.sum(lines.c.quantity), func.sum(lines.c.revenue), func.sum(lines.c.cost),
+    ).where(selected_lines).group_by(lines.c.product_id, lines.c.name))).all()
+    day_rows = (await session.execute(select(
+        lines.c.sale_day, func.sum(lines.c.revenue), func.sum(lines.c.cost),
+        func.count(func.distinct(lines.c.sale_id)),
+    ).where(selected_lines).group_by(lines.c.sale_day).order_by(lines.c.sale_day))).all()
+    products = [{
+        "product_id": str(product_id), "name": name, "quantity": quantity,
+        "revenue": amount(product_revenue),
+        "gross_profit": amount(product_revenue - product_cost),
+    } for product_id, name, quantity, product_revenue, product_cost in product_rows]
+    trend = [{
+        "date": day.isoformat(), "revenue": amount(day_revenue), "cogs": amount(day_cost),
+        "gross_profit": amount(day_revenue - day_cost), "sales_count": day_count,
+    } for day, day_revenue, day_cost, day_count in day_rows]
+    revenue = amount(sum((row[1] for row in day_rows), ZERO)) if category_id else amount(shop_revenue)
+    cogs = amount(sum((row[2] for row in day_rows), ZERO))
+    if category_id:
+        sales_count = sum(row[3] for row in day_rows)
 
-    revenue = ZERO
-    cogs = ZERO
-    by_product: dict[UUID, dict] = {}
-    by_day: dict[str, dict] = defaultdict(lambda: {"revenue": ZERO, "cogs": ZERO, "sales": set()})
-    for item, name, item_category in items:
-        if category_id and item_category != category_id:
-            continue
-        sale = sale_by_id[item.sale_id]
-        gross = item.quantity * item.unit_price
-        subtotal = subtotal_by_sale[item.sale_id]
-        net = gross * sale.total_amount / subtotal if subtotal > 0 else ZERO
-        cost = amount(item.quantity * item.unit_cost)
-        revenue += net
-        cogs += cost
-        point = by_product.setdefault(item.product_id, {
-            "product_id": str(item.product_id), "name": name,
-            "quantity": ZERO, "revenue": ZERO, "gross_profit": ZERO,
-        })
-        point["quantity"] += item.quantity
-        point["revenue"] += net
-        point["gross_profit"] += net - cost
-        day = sale.occurred_at.astimezone(IST).date().isoformat()
-        by_day[day]["revenue"] += net
-        by_day[day]["cogs"] += cost
-        by_day[day]["sales"].add(sale.id)
-    if not category_id:
-        revenue = sum((sale.total_amount for sale in sales), ZERO)
-
-    expenses = (await session.scalars(select(Expense).where(
+    expense_rows = (await session.execute(select(
+        Expense.category, func.sum(Expense.amount),
+    ).where(
         Expense.shop_id == shop_id, Expense.reversed_at.is_(None),
         Expense.occurred_at >= start, Expense.occurred_at < end,
-    ))).all()
-    expense_total = sum((row.amount for row in expenses), ZERO)
-    expense_breakdown: dict[str, Decimal] = defaultdict(lambda: ZERO)
-    for row in expenses:
-        expense_breakdown[row.category] += row.amount
+    ).group_by(Expense.category).order_by(Expense.category))).all()
+    expense_total = sum((value for _, value in expense_rows), ZERO)
 
     cash_sales = await session.scalar(select(func.coalesce(func.sum(Payment.amount), 0)).join(
         Sale, Sale.id == Payment.sale_id
@@ -123,16 +136,6 @@ async def calculate_summary(
         InventoryBatch.remaining_quantity * InventoryBatch.unit_cost
     ), 0)).where(InventoryBatch.shop_id == shop_id))
 
-    products = list(by_product.values())
-    trend = [{
-        "date": day, "revenue": amount(values["revenue"]), "cogs": amount(values["cogs"]),
-        "gross_profit": amount(values["revenue"] - values["cogs"]), "sales_count": len(values["sales"]),
-    } for day, values in sorted(by_day.items())]
-    for point in products:
-        point["revenue"] = amount(point["revenue"])
-        point["gross_profit"] = amount(point["gross_profit"])
-    revenue = amount(revenue)
-    cogs = amount(cogs)
     gross_profit = revenue - cogs
     result = {
         "start_date": first, "end_date": last, "category_id": category_id,
@@ -146,10 +149,10 @@ async def calculate_summary(
         "cash_scope": "shop" if category_id else "selected_range",
         "customer_credit_outstanding": credit_outstanding,
         "inventory_value": amount(inventory_value),
-        "sales_count": len(sales) if category_id is None else len({sale_id for values in by_day.values() for sale_id in values["sales"]}),
-        "top_selling_products": sorted(products, key=lambda row: row["quantity"], reverse=True)[:10],
-        "most_profitable_products": sorted(products, key=lambda row: row["gross_profit"], reverse=True)[:10],
-        "expense_breakdown": [{"category": key, "amount": amount} for key, amount in sorted(expense_breakdown.items())],
+        "sales_count": sales_count,
+        "top_selling_products": sorted(products, key=lambda row: (-row["quantity"], row["product_id"]))[:10],
+        "most_profitable_products": sorted(products, key=lambda row: (-row["gross_profit"], row["product_id"]))[:10],
+        "expense_breakdown": [{"category": key, "amount": amount(value)} for key, value in expense_rows],
         "daily_trend": trend,
     }
     return json_value(result)
@@ -158,13 +161,33 @@ async def calculate_summary(
 @router.get("/summary")
 async def analytics_summary(
     shop_id: UUID,
+    request: Request,
     start_date: date | None = None,
     end_date: date | None = None,
     category_id: UUID | None = None,
     _member: ShopMembership = Depends(get_shop_membership),
     session: AsyncSession = Depends(get_session),
 ):
-    return await calculate_summary(session, shop_id, start_date, end_date, category_id)
+    _, _, first, last = date_bounds(start_date, end_date)
+    redis = getattr(request.app.state, "redis", None)
+    cache_key = None
+    if redis is not None:
+        try:
+            version = await redis.get(f"analytics:version:{shop_id}") or "0"
+            cache_key = f"analytics:summary:{shop_id}:{version}:{first}:{last}:{category_id or 'all'}"
+            cached = await redis.get(cache_key)
+            if cached is not None:
+                return json.loads(cached)
+        except Exception:
+            logger.warning("Analytics cache read failed", exc_info=True)
+            cache_key = None
+    result = await calculate_summary(session, shop_id, start_date, end_date, category_id)
+    if cache_key is not None:
+        try:
+            await redis.set(cache_key, json.dumps(result), ex=60)
+        except Exception:
+            logger.warning("Analytics cache write failed", exc_info=True)
+    return result
 
 
 @router.get("/profit")

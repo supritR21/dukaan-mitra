@@ -116,7 +116,7 @@ async def list_products(
         query = query.where(Product.category_id == category_id)
     if active is not None:
         query = query.where(Product.active == active)
-    products = (await session.scalars(query.order_by(Product.name).limit(limit).offset(offset))).all()
+    products = (await session.scalars(query.order_by(Product.name, Product.id).limit(limit).offset(offset))).all()
     if not products:
         return []
     ids = [product.id for product in products]
