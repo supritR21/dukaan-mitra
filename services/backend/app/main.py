@@ -39,7 +39,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.checkpoint_pool.open(wait=True)
             checkpointer = AsyncPostgresSaver(app.state.checkpoint_pool)
             await checkpointer.setup()
-            app.state.assistant_graph = build_graph(app.state.session_factory, make_provider(settings), checkpointer)
+            app.state.assistant_provider = make_provider(settings)
+            app.state.assistant_graph = build_graph(app.state.session_factory, app.state.assistant_provider, checkpointer)
             yield
         finally:
             await app.state.checkpoint_pool.close()

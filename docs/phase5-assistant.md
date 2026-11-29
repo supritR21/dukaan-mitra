@@ -9,9 +9,9 @@ Open **Business assistant** from any shop dashboard. Conversations are private t
 - `मैंने 5 किलो चावल ₹300 में बेचा`
 - `I paid ₹300 electricity bill`
 
-The default `LLM_PROVIDER=mock` works offline and recognizes a constrained set of phrases. For broader language understanding, set `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_MODEL`. The provider returns structured intents only. Database access, calculations, validation, and mutations happen in server-side shop-scoped tools. An API key is never sent to the browser.
+The default `LLM_PROVIDER=auto` uses GPT structured extraction when `OPENAI_API_KEY` is set, and falls back to a constrained offline mock without a key. Set `LLM_PROVIDER=mock` to force the offline parser. The provider returns structured intents only. Database access, calculations, validation, and mutations happen in server-side shop-scoped tools. An API key is never sent to the browser.
 
-The LangGraph supervisor validates membership, extracts ordered intents, routes them to domain agents, prepares a read result or write preview, interrupts before a write, and resumes only after approval. On resume, it checks membership and business values again. A changed price or stock invalidates the preview. Existing operation idempotency keys and assistant audit rows prevent repeat writes. Multi-step requests execute in order; if a later step fails, the response says which earlier steps were recorded.
+The LangGraph supervisor validates membership, extracts ordered intents, routes them to domain agents, prepares a read result or write preview, and normally interrupts before a write. Owner-enabled Quick Action can execute one explicit, low-value routine transaction immediately; larger or sensitive writes still require approval. On resume, it checks membership and business values again. A changed price or stock invalidates the preview. Existing operation idempotency keys and assistant audit rows prevent repeat writes. Related multi-step writes execute in one database transaction; a later failure rolls them all back.
 
 ## API
 

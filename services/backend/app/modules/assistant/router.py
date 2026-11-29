@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from uuid import UUID
@@ -14,10 +13,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session, get_shop_membership, get_user_id
+from app.modules.assistant.graph import summarize
 from app.modules.assistant.models import AssistantAudit, AssistantConversation, AssistantMessage, AssistantRequest
 from app.modules.assistant.schemas import AssistantMessageInput, ConversationCreate, ExtractedIntent, ResumeInput, StepEdit
-from app.modules.assistant.tools import apply_edit, check_unit, prepare_intent
+from app.modules.assistant.providers import MockProvider
+from app.modules.assistant.tools import apply_edit, convert_quantity, prepare_intent, unique_row
+from app.modules.catalog.models import Product
 from app.modules.operations.idempotency import json_value
+from app.modules.sales.router import money
 from app.modules.shops.models import ShopMembership
 from app.modules.shops.repository import get_membership
 
@@ -141,6 +144,11 @@ async def run_message(request: Request, session: AsyncSession, shop_id: UUID, us
         session.add(AssistantMessage(conversation_id=conversation_id, shop_id=shop_id, request_id=data.request_id,
                                      role="assistant", content=payload["text"], cards=payload.get("cards", [])))
         await session.commit()
+        if payload["status"] == "completed" and payload.get("affected_resources"):
+            try:
+                await request.app.state.redis.incr(f"analytics:version:{shop_id}")
+            except Exception:
+                logger.warning("Assistant analytics cache invalidation failed", exc_info=True)
         return work.result
     except Exception:
         logger.exception("Assistant request failed", extra={"request_id": str(data.request_id)})
@@ -166,49 +174,77 @@ async def reply_to_pending(request: Request, session: AsyncSession, shop_id: UUI
     if work is None or work.status != "pending_confirmation":
         raise HTTPException(status_code=409, detail="Request is not awaiting confirmation")
     text = data.text.strip()
-    normalized = text.casefold().strip(" .!?।")
-    decision = ("approve" if re.fullmatch(r"(?:yes[, ]*)?(?:confirm(?: it)?|approve(?: it)?|yes|हाँ|हां|मंजूर|मंज़ूर|ठीक है)", normalized)
-                else "reject" if re.fullmatch(r"(?:cancel(?: this transaction)?|reject(?: it)?|no|नहीं|रद्द करो|रद्द करें)", normalized)
-                else None)
-    if decision:
-        session.add(AssistantMessage(conversation_id=conversation_id, shop_id=shop_id,
-                                     request_id=request_id, role="user", content=text, cards=[]))
-        merged = {edit["index"]: edit for edit in work.result.get("edits", [])}
+    provider = getattr(request.app.state, "assistant_provider", None) or MockProvider()
+    reply = await provider.interpret_pending(text, work.result.get("steps", []))
+    session.add(AssistantMessage(conversation_id=conversation_id, shop_id=shop_id,
+                                 request_id=request_id, role="user", content=text, cards=[]))
+    if reply.action in {"approve", "reject"}:
         return await resume_request(request, shop_id, conversation_id, request_id,
-                                    ResumeInput(decision=decision, edits=[StepEdit.model_validate(edit)
-                                             for edit in merged.values()] if decision == "approve" else []),
-                                    user_id, await get_membership(session, shop_id, user_id), session)
-
-    quantity = re.search(r"(?:change|set|बदल|कर दो).*?(?:quantity|मात्रा)\s*(?:to|as|करके|को)?\s*(\d+(?:\.\d+)?)\s*(kg|kilo|किलो|packets?|पैकेट|litres?|लीटर|pieces?|पीस)?", normalized)
-    if quantity:
-        writes = [(index, step) for index, step in enumerate(work.plan) if step["write"]]
-        if len(writes) != 1 or writes[0][1]["kind"] not in {"sale", "stock_receipt", "stock_adjustment"}:
-            raise HTTPException(status_code=422, detail="Choose the specific step to edit in the preview")
-        index, original = writes[0]
-        if len(original.get("items", [])) != 1:
-            raise HTTPException(status_code=422, detail="Quantity edits require one product")
-        check_unit(quantity.group(2), original["items"][0]["unit"])
+                                    ResumeInput(decision=reply.action), user_id,
+                                    await get_membership(session, shop_id, user_id), session)
+    if reply.action == "edit":
+        if not reply.edits:
+            raise HTTPException(status_code=422, detail="Describe what to change in the preview")
         previous = {edit["index"]: edit for edit in work.result.get("edits", [])}
-        updated = {**previous.get(index, {"index": index}), "quantity": str(Decimal(quantity.group(1)))}
-        edit = StepEdit.model_validate(updated)
+        steps = list(work.result["steps"])
         member = await get_membership(session, shop_id, user_id)
         if member is None:
             raise HTTPException(status_code=404, detail="Shop not found")
-        current = await prepare_intent(session, shop_id, member,
-                                       apply_edit(ExtractedIntent.model_validate(original["intent"]), edit))
-        steps = [current | {"index": index} if step["index"] == index else step
-                 for step in work.result["steps"]]
-        previous[index] = edit.model_dump(mode="json", exclude_none=True)
+        for patch in reply.edits:
+            if patch.index >= len(work.plan) or not work.plan[patch.index]["write"]:
+                raise HTTPException(status_code=422, detail="Edit index must point to a proposed write")
+            changes = patch.model_dump(mode="json", exclude_defaults=True)
+            saved = previous.get(patch.index, {"index": patch.index})
+            if patch.add_items:
+                changes["add_items"] = [*saved.get("add_items", []), *changes["add_items"]]
+            updated = {**saved, **changes}
+            original = work.plan[patch.index]
+            if patch.add_items and original["kind"] == "sale" and "amount" not in updated:
+                base_intent = ExtractedIntent.model_validate(original["intent"])
+                if base_intent.amount is not None:
+                    added_total = Decimal("0")
+                    for item in updated["add_items"]:
+                        mention = item if isinstance(item, dict) else item.model_dump()
+                        product = await unique_row(session, Product, shop_id, mention["name"], "product")
+                        if mention.get("quantity") is None:
+                            raise HTTPException(status_code=422, detail=f"How many {product.name} should be added?")
+                        quantity = convert_quantity(Decimal(str(mention["quantity"])), mention.get("unit"), product.unit)
+                        added_total += money(quantity * product.selling_price)
+                    base_total = base_intent.amount
+                    if updated.get("quantity") is not None and base_intent.items[0].quantity:
+                        base_total = money(base_total * Decimal(str(updated["quantity"])) / base_intent.items[0].quantity)
+                    updated["amount"] = str(money(base_total + added_total))
+            edit = StepEdit.model_validate(updated)
+            current = await prepare_intent(session, shop_id, member,
+                                           apply_edit(ExtractedIntent.model_validate(original["intent"]), edit))
+            steps = [current | {"index": patch.index} if step["index"] == patch.index else step
+                     for step in steps]
+            previous[patch.index] = edit.model_dump(mode="json", exclude_defaults=True)
         response = {**work.result, "text": "Updated the preview. Confirm or cancel this transaction.",
                     "steps": steps, "edits": list(previous.values())}
-        work.result = json_value(response)
-        session.add(AssistantMessage(conversation_id=conversation_id, shop_id=shop_id,
-                                     request_id=request_id, role="user", content=text, cards=[]))
-        session.add(AssistantMessage(conversation_id=conversation_id, shop_id=shop_id,
-                                     request_id=request_id, role="assistant", content=response["text"], cards=[]))
-        await session.commit()
-        return work.result
-    raise HTTPException(status_code=409, detail="Confirm, cancel, or edit the pending transaction")
+    else:
+        response = {**work.result, "text": reply.message or "Confirm, cancel, or describe a change to the preview."}
+        products = (await session.scalars(select(Product).where(
+            Product.shop_id == shop_id, Product.active.is_(True)).limit(500))).all()
+        catalog = [f"{product.name} | aliases: {', '.join(product.aliases or [])}"
+                   if product.aliases else product.name for product in products]
+        batch = await provider.extract(text, [], catalog)
+        read_kinds = {"sales_summary", "profit", "purchase_spending", "top_product", "inventory",
+                      "low_stock", "expiring", "credit_balance", "supplier_prices"}
+        if all(intent.kind in read_kinds for intent in batch.intents):
+            member = await get_membership(session, shop_id, user_id)
+            if member is None:
+                raise HTTPException(status_code=404, detail="Shop not found")
+            steps = [await prepare_intent(session, shop_id, member, intent) for intent in batch.intents]
+            answer = summarize({"detected_language": batch.language, "execution_plan": steps,
+                                "tool_results": [], "validation_errors": [], "execution_status": "completed"})
+            response = {**response, "text": answer["text"], "cards": answer["cards"]}
+    work.result = json_value(response)
+    session.add(AssistantMessage(conversation_id=conversation_id, shop_id=shop_id,
+                                 request_id=request_id, role="assistant", content=response["text"],
+                                 cards=response.get("cards", []) if reply.action == "question" else []))
+    await session.commit()
+    return work.result
 
 
 @router.post("/conversations/{conversation_id}/messages")
@@ -232,6 +268,11 @@ async def stream_message(request: Request, shop_id: UUID, conversation_id: UUID,
         try:
             async with request.app.state.session_factory() as session:
                 payload = await run_message(request, session, shop_id, user_id, conversation_id, data)
+            if payload.get("status") == "completed" and payload.get("affected_resources"):
+                yield event("mutation", {"request_id": payload["request_id"],
+                                         "transaction_id": payload.get("transaction_id"),
+                                         "affected_resources": payload["affected_resources"],
+                                         "affected_entities": payload.get("affected_entities", [])})
             for word in payload.get("text", "").split(" "):
                 yield event("delta", {"text": word + " "})
             yield event("done", payload)
@@ -265,7 +306,7 @@ async def resume_request(request: Request, shop_id: UUID, conversation_id: UUID,
     saved_edits = {edit["index"]: edit for edit in work.result.get("edits", [])}
     for edit in data.edits:
         saved_edits[edit.index] = {**saved_edits.get(edit.index, {}),
-                                  **edit.model_dump(mode="json", exclude_none=True)}
+                                  **edit.model_dump(mode="json", exclude_defaults=True)}
     decision = ResumeInput(decision=data.decision,
                            edits=[StepEdit.model_validate(edit) for edit in saved_edits.values()]
                            if data.decision == "approve" else [])

@@ -2,11 +2,12 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session, get_shop_membership
+from app.modules.catalog.aliases import normalize_name
 from app.modules.catalog.models import Category, InventoryBatch, Product
 from app.modules.operations.idempotency import json_value
 from app.modules.operations.schemas import CategoryInput, ProductInput, ProductUpdate
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/shops/{shop_id}", tags=["catalog"])
 
 def product_payload(product: Product, quantity=Decimal("0"), expiry_date=None) -> dict:
     return json_value({
-        "id": product.id, "sku": product.sku, "name": product.name,
+        "id": product.id, "sku": product.sku, "name": product.name, "aliases": product.aliases,
         "category_id": product.category_id, "unit": product.unit,
         "purchase_price": product.purchase_price, "selling_price": product.selling_price,
         "minimum_stock": product.minimum_stock, "active": product.active,
@@ -39,6 +40,20 @@ async def require_product(session: AsyncSession, shop_id: UUID, product_id: UUID
     if product is None:
         raise HTTPException(status_code=404, detail="Product not found")
     return product
+
+
+async def validate_product_names(session: AsyncSession, shop_id: UUID, name: str,
+                                 aliases: list[str], exclude_id: UUID | None = None) -> None:
+    proposed = [normalize_name(value) for value in [name, *aliases]]
+    if any(not value for value in proposed) or len(proposed) != len(set(proposed)):
+        raise HTTPException(status_code=422, detail="Product name and aliases must be distinct")
+    products = (await session.scalars(select(Product).where(Product.shop_id == shop_id))).all()
+    for product in products:
+        if product.id == exclude_id:
+            continue
+        existing = {normalize_name(value) for value in [product.name, *(product.aliases or [])]}
+        if existing.intersection(proposed):
+            raise HTTPException(status_code=409, detail=f"Name or alias already belongs to {product.name}")
 
 
 async def product_with_stock(session: AsyncSession, product: Product) -> dict:
@@ -111,7 +126,8 @@ async def list_products(
 ):
     query = select(Product).where(Product.shop_id == shop_id)
     if q:
-        query = query.where(Product.name.ilike(f"%{q}%") | Product.sku.ilike(f"%{q}%"))
+        query = query.where(Product.name.ilike(f"%{q}%") | Product.sku.ilike(f"%{q}%") |
+                            cast(Product.aliases, String).ilike(f"%{q}%"))
     if category_id:
         query = query.where(Product.category_id == category_id)
     if active is not None:
@@ -140,6 +156,7 @@ async def create_product(
     session: AsyncSession = Depends(get_session),
 ):
     await require_category(session, shop_id, data.category_id)
+    await validate_product_names(session, shop_id, data.name, data.aliases)
     product = Product(shop_id=shop_id, **data.model_dump())
     session.add(product)
     try:
@@ -172,6 +189,9 @@ async def update_product(
     values = data.model_dump(exclude_unset=True)
     if "category_id" in values:
         await require_category(session, shop_id, values["category_id"])
+    await validate_product_names(session, shop_id, values.get("name") or product.name,
+                                 values.get("aliases") if values.get("aliases") is not None else product.aliases,
+                                 product.id)
     for key, value in values.items():
         if value is None and key != "category_id":
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")

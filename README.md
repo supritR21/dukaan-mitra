@@ -83,7 +83,7 @@ The overview shows today's sales and gross profit, monthly expenses, outstanding
 
 ## Phase 5 assistant
 
-The assistant accepts typed Hindi, English, and Hinglish requests. It reads shop data through scoped business tools and prepares proposed sales, stock receipts, credit changes, expenses, and supplier payments for review. Each write requires an explicit approve action; rejections leave business data unchanged. Conversation state and graph checkpoints persist in PostgreSQL. The offline mock provider is the default. To use OpenAI intent extraction, set `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_MODEL` in `.env`, then restart the backend. See [Phase 5 assistant](docs/phase5-assistant.md) for commands, endpoints, and limitations.
+The assistant accepts typed Hindi, English, and Hinglish requests. It reads shop data through scoped business tools and prepares proposed sales, stock receipts, credit changes, expenses, and supplier payments for review. Writes require review by default; owners can enable Quick Action for one clear transaction under a chosen value limit. Rejections leave business data unchanged. Conversation state and graph checkpoints persist in PostgreSQL. The provider defaults to `auto`: it uses GPT structured extraction when `OPENAI_API_KEY` is set and the offline mock otherwise. Set `LLM_PROVIDER=mock` only for deterministic offline development. Product aliases and the owner-controlled Quick Action preference are available in the shop UI. See [Phase 5 assistant](docs/phase5-assistant.md) for commands, endpoints, and limitations.
 
 ## Phase 6 voice
 

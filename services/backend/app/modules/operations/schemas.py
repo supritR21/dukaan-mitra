@@ -18,6 +18,7 @@ class CategoryInput(BaseModel):
 class ProductInput(BaseModel):
     sku: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=1, max_length=140)
+    aliases: list[str] = Field(default_factory=list, max_length=20)
     category_id: UUID | None = None
     unit: str = Field(default="piece", min_length=1, max_length=20)
     purchase_price: Money = Field(ge=0, max_digits=14, decimal_places=2)
@@ -32,16 +33,30 @@ class ProductInput(BaseModel):
             raise ValueError("Value cannot be blank")
         return value
 
+    @field_validator("aliases")
+    @classmethod
+    def clean_aliases(cls, values: list[str]) -> list[str]:
+        aliases = [value.strip() for value in values]
+        if any(not value or len(value) > 140 for value in aliases):
+            raise ValueError("Each alias must be 1 to 140 characters")
+        return aliases
+
 
 class ProductUpdate(BaseModel):
     sku: str | None = Field(default=None, min_length=1, max_length=80)
     name: str | None = Field(default=None, min_length=1, max_length=140)
+    aliases: list[str] | None = Field(default=None, max_length=20)
     category_id: UUID | None = None
     unit: str | None = Field(default=None, min_length=1, max_length=20)
     purchase_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     selling_price: Money | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
     minimum_stock: Quantity | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
     active: bool | None = None
+
+    @field_validator("aliases")
+    @classmethod
+    def clean_aliases(cls, values: list[str] | None) -> list[str] | None:
+        return ProductInput.clean_aliases(values) if values is not None else None
 
 
 class SupplierInput(BaseModel):

@@ -38,7 +38,7 @@ services:
       AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://frontend:3000/api/auth/jwks}
       AUTH_ISSUER: ${AUTH_ISSUER:-http://localhost:3000}
       AUTH_AUDIENCE: ${AUTH_AUDIENCE:-dukaan-mitra-api}
-      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
     ports:

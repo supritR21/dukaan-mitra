@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     auth_jwks_url: str = "http://localhost:3000/api/auth/jwks"
     auth_issuer: str = "http://localhost:3000"
     auth_audience: str = "dukaan-mitra-api"
-    llm_provider: str = "mock"
+    llm_provider: str = "auto"
     openai_api_key: str | None = None
     openai_model: str = "gpt-6-luna"
 

@@ -44,11 +44,15 @@ class ShopSettings(Base):
     __tablename__ = "shop_settings"
     __table_args__ = (
         CheckConstraint("demo_purchase_budget >= 0", name="ck_demo_budget_nonnegative"),
+        CheckConstraint("confirmation_mode IN ('always', 'quick')", name="ck_assistant_confirmation_mode"),
+        CheckConstraint("quick_action_limit >= 0", name="ck_assistant_quick_limit"),
     )
 
     shop_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("shops.id", ondelete="CASCADE"), primary_key=True
     )
     preferred_language: Mapped[str] = mapped_column(String(8), nullable=False, default="hi")
+    confirmation_mode: Mapped[str] = mapped_column(String(12), nullable=False, default="always")
+    quick_action_limit: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("500"))
     opening_hours: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     demo_purchase_budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)

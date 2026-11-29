@@ -1,8 +1,9 @@
 from decimal import Decimal
+import re
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Language = Literal["en", "hi", "hinglish"]
 IntentKind = Literal[
@@ -23,10 +24,12 @@ class ProductMention(BaseModel):
 class ExtractedIntent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: IntentKind
+    explicit_action: bool = False
     items: list[ProductMention] = Field(default_factory=list)
     product_name: str | None = None
     customer_name: str | None = None
     supplier_name: str | None = None
+    receive_inventory: bool = False
     record_id: UUID | None = None
     amount: Decimal | None = None
     payment_method: Literal["cash", "upi", "credit"] | None = None
@@ -56,10 +59,28 @@ class AssistantMessageInput(BaseModel):
 class StepEdit(BaseModel):
     index: int = Field(ge=0, le=4)
     quantity: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=3)
+    unit: str | None = None
     amount: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
     payment_method: Literal["cash", "upi", "credit"] | None = None
+    add_items: list[ProductMention] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="before")
+    @classmethod
+    def split_quantity_unit(cls, value):
+        if isinstance(value, dict) and isinstance(value.get("quantity"), str):
+            match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s+([\w\u0900-\u097f]+)\s*", value["quantity"])
+            if match:
+                return {**value, "quantity": match.group(1), "unit": value.get("unit") or match.group(2)}
+        return value
 
 
 class ResumeInput(BaseModel):
     decision: Literal["approve", "reject"]
     edits: list[StepEdit] = Field(default_factory=list, max_length=5)
+
+
+class PendingReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject", "edit", "question"]
+    edits: list[StepEdit] = Field(default_factory=list, max_length=5)
+    message: str | None = None

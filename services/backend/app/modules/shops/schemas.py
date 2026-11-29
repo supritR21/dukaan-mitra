@@ -63,6 +63,8 @@ class ShopRead(BaseModel):
     location: str
     currency: str
     preferred_language: str
+    confirmation_mode: str
+    quick_action_limit: Decimal
     role: str
     is_demo: bool
     demo_purchase_budget: Decimal | None
@@ -70,6 +72,11 @@ class ShopRead(BaseModel):
 
 class MemberAdd(BaseModel):
     email: str = Field(min_length=3, max_length=320)
+
+
+class AssistantPreferencesUpdate(BaseModel):
+    confirmation_mode: str = Field(pattern="^(always|quick)$")
+    quick_action_limit: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
 
 
 class MemberRead(BaseModel):

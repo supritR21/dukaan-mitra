@@ -24,15 +24,15 @@ from app.modules.assistant.graph import build_graph
 from app.modules.assistant.models import AssistantAudit, AssistantConversation, AssistantRequest
 from app.modules.assistant.providers import MockProvider
 from app.modules.assistant.router import run_message, resume_request
-from app.modules.assistant.schemas import AssistantMessageInput, ExtractedIntent, IntentBatch, ResumeInput
-from app.modules.assistant.tools import execute_step
+from app.modules.assistant.schemas import AssistantMessageInput, ExtractedIntent, IntentBatch, PendingReply, ResumeInput, StepEdit
+from app.modules.assistant.tools import apply_edit, execute_step
 from app.modules.catalog.models import InventoryBatch, Product, StockMovement
 from app.modules.finance.models import CreditTransaction, Expense
 from app.modules.finance.analytics_router import calculate_summary
 from app.modules.parties.models import Customer, Supplier, SupplierProduct
 from app.modules.purchases.models import Purchase, SupplierPayment
 from app.modules.sales.models import Payment, Sale, SaleItem
-from app.modules.shops.models import Shop, ShopMembership
+from app.modules.shops.models import Shop, ShopMembership, ShopSettings
 
 
 class FixedProvider:
@@ -65,7 +65,9 @@ async def run_test():
                              owner_name="Test", location="Local"))
             await session.flush()
             session.add(ShopMembership(shop_id=shop_id, user_id=user_id, role="owner"))
+            session.add(ShopSettings(shop_id=shop_id, preferred_language="en"))
             session.add(Product(id=rice_id, shop_id=shop_id, sku="RICE", name="Rice", unit="kg",
+                                aliases=["chawal", "चावल"],
                                 purchase_price=Decimal("40"), selling_price=Decimal("60"),
                                 minimum_stock=Decimal("1")))
             session.add(Product(id=biscuit_id, shop_id=shop_id, sku="BISCUIT", name="Biscuits",
@@ -285,7 +287,7 @@ async def run_test():
                 SaleItem.sale_id == UUID(button_confirmed["affected_entities"][0]["id"]))) == Decimal("3")
 
         missing_payment = await message("I sold 1 packet biscuits for ₹10")
-        assert missing_payment["status"] == "failed" and "cash" in missing_payment["text"]
+        assert missing_payment["status"] == "needs_input" and "cash" in missing_payment["text"]
         clarified = await message("cash")
         assert clarified["status"] == "pending_confirmation"
         cancelled = await message("Cancel this transaction")
@@ -306,6 +308,80 @@ async def run_test():
                 StockMovement.reason == "sale_reversal")) >= 1
             assert await session.scalar(select(Expense.reversed_at).where(
                 Expense.id == UUID(expense["transaction_id"]))) is not None
+
+        revised = apply_edit(ExtractedIntent(kind="sale", items=[
+            {"name": "Rice", "quantity": "5", "unit": "kg"}], amount=Decimal("300"),
+            payment_method="cash"), StepEdit(index=0, quantity=Decimal("3")))
+        assert revised.amount == Decimal("180")
+        alias_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="sale", items=[{"name": "चावल", "quantity": "500", "unit": "grams"}],
+            payment_method="cash")]), MemorySaver())
+        alias_sale, _, _, _ = await approve(alias_graph, "sold half a kilo of chawal")
+        assert alias_sale["status"] == "completed"
+        async with factory() as session:
+            assert await session.scalar(select(SaleItem.quantity).where(
+                SaleItem.sale_id == UUID(alias_sale["transaction_id"]))) == Decimal("0.500")
+
+        received_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="purchase_create", supplier_name="Bharat Wholesale", receive_inventory=True,
+            items=[{"name": "Rice", "quantity": "2", "unit": "kg"}])]), MemorySaver())
+        received, _, _, _ = await approve(received_graph, "received 2 kg rice from Bharat Wholesale")
+        assert received["status"] == "completed" and "inventory" in received["affected_resources"]
+        async with factory() as session:
+            assert await session.scalar(select(Purchase.status).where(
+                Purchase.id == UUID(received["transaction_id"]))) == "received"
+            assert await session.scalar(select(func.count(StockMovement.id)).where(
+                StockMovement.source_id == UUID(received["transaction_id"]),
+                StockMovement.reason == "purchase_receipt")) == 1
+
+        class SemanticReply(MockProvider):
+            async def interpret_pending(self, _text, _steps):
+                return PendingReply(action="edit", edits=[StepEdit(
+                    index=0, add_items=[{"name": "Biscuits", "quantity": "2", "unit": "packets"}])])
+
+        pending_add = await message("I sold 1 kg rice for ₹60 in cash")
+        fake_request.app.state.assistant_provider = SemanticReply()
+        added = await message("Add 2 packets of biscuits as well")
+        assert added["status"] == "pending_confirmation"
+        assert len(added["steps"][0]["items"]) == 2 and added["steps"][0]["total"] == "80.00"
+        fake_request.app.state.assistant_provider = MockProvider()
+        stock_while_pending = await message("Show me how much stock is left now")
+        assert stock_while_pending["status"] == "pending_confirmation"
+        assert "Rice" in stock_while_pending["text"]
+        async with factory() as session:
+            member = await session.scalar(select(ShopMembership).where(ShopMembership.shop_id == shop_id))
+            completed = await resume_request(fake_request, shop_id, conversation_id,
+                                             UUID(pending_add["request_id"]), ResumeInput(decision="approve"),
+                                             user_id, member, session)
+            assert completed["status"] == "completed"
+            assert await session.scalar(select(Sale.total_amount).where(
+                Sale.id == UUID(completed["transaction_id"]))) == Decimal("80")
+
+        async with factory() as session:
+            settings = await session.get(ShopSettings, shop_id)
+            settings.confirmation_mode = "quick"
+            settings.quick_action_limit = Decimal("100")
+            await session.commit()
+        quick_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="expense", explicit_action=True, amount=Decimal("20"), category="electricity")]), MemorySaver())
+        quick_result, _, _, _ = await start(quick_graph, "Record a ₹20 electricity expense")
+        assert "__interrupt__" not in quick_result
+        assert quick_result["response_payload"]["status"] == "completed"
+        review_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="expense", explicit_action=True, amount=Decimal("200"), category="electricity")]), MemorySaver())
+        review_result, _, _, _ = await start(review_graph, "Record a ₹200 electricity expense")
+        assert review_result.get("__interrupt__")
+
+        async with factory() as session:
+            profit_before = Decimal((await calculate_summary(session, shop_id, None, None, None))["net_operating_profit"])
+        mixed_graph = build_graph(factory, FixedProvider([
+            ExtractedIntent(kind="expense", amount=Decimal("30"), category="electricity"),
+            ExtractedIntent(kind="profit", period="month"),
+        ]), MemorySaver())
+        mixed, _, _, _ = await approve(mixed_graph, "Record ₹30 expense and show profit")
+        assert mixed["status"] == "completed"
+        profit_card = next(card for card in mixed["cards"] if card["kind"] == "profit")
+        assert Decimal(profit_card["data"]["net_operating_profit"]) == profit_before - Decimal("30")
 
     finally:
         if engine is not None:

@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.assistant.providers import IntentProvider
 from app.modules.assistant.schemas import ExtractedIntent, StepEdit
-from app.modules.assistant.tools import DOMAIN, apply_edit, execute_step, prepare_intent
+from app.modules.assistant.tools import DOMAIN, NeedsClarification, apply_edit, execute_step, prepare_intent
 from app.modules.catalog.models import Product
+from app.modules.shops.models import ShopSettings
 from app.modules.shops.repository import get_membership
 
 
@@ -32,12 +33,14 @@ class AssistantState(TypedDict, total=False):
     tool_results: list[dict]
     pending_confirmation: dict | None
     validation_errors: list[str]
+    clarification_needed: bool
     forecast_results: list[dict]
     optimization_results: list[dict]
     response_payload: dict
     execution_status: str
     cursor: int
     edits: list[dict]
+    quick_action: bool
 
 
 def summarize(state: AssistantState) -> dict:
@@ -49,11 +52,29 @@ def summarize(state: AssistantState) -> dict:
     if status == "rejected":
         text = "मैंने कोई बदलाव दर्ज नहीं किया।" if language == "hi" else "I did not record any changes."
     elif errors:
-        prefix = "कृपया जाँचें: " if language == "hi" else "Please check: "
+        prefix = "" if state.get("clarification_needed") else ("कृपया जाँचें: " if language == "hi" else "Please check: ")
         text = prefix + "; ".join(errors)
     elif any(step["write"] for step in plan):
         labels = [result["label"] for result in results if result.get("write")]
         text = ("दर्ज किया: " if language == "hi" else "Recorded: ") + "; ".join(labels)
+        sales = [result["data"] for result in results if result.get("write") and result["kind"] == "sale"]
+        if len(sales) == 1:
+            sale = sales[0]
+            remaining = sale.get("remaining_stock", {})
+            stock_text = ", ".join(f"{item['product_name']} {remaining.get(item['product_id'], '—')} {item['unit']}"
+                                   for item in sale.get("items", []))
+            if stock_text:
+                text += (f" बचा स्टॉक: {stock_text}." if language == "hi" else f" Stock left: {stock_text}.")
+            if sale.get("gross_profit") is not None:
+                text += (f" सकल लाभ ₹{sale['gross_profit']}." if language == "hi"
+                         else f" Gross profit ₹{sale['gross_profit']}.")
+        for step in plan:
+            if step["kind"] == "profit":
+                value = step["data"]["net_operating_profit"]
+                text += (f" कुल मुनाफ़ा ₹{value}." if language == "hi" else f" Net profit ₹{value}.")
+            elif step["kind"] == "sales_summary":
+                value = step["data"]["revenue"]
+                text += (f" बिक्री ₹{value}." if language == "hi" else f" Sales ₹{value}.")
     elif plan:
         texts = []
         for step in plan:
@@ -105,7 +126,7 @@ def summarize(state: AssistantState) -> dict:
         text = " ".join(texts)
     else:
         text = "कृपया और जानकारी दें।" if language == "hi" else "Please provide more detail."
-    final_status = "failed" if errors else status if status == "rejected" else "completed"
+    final_status = ("needs_input" if state.get("clarification_needed") else "failed") if errors else status if status == "rejected" else "completed"
     resources_by_kind = {
         "sale": ["sales", "inventory", "analytics"],
         "sale_reverse": ["sales", "inventory", "analytics", "credit"],
@@ -124,11 +145,17 @@ def summarize(state: AssistantState) -> dict:
     if any(result["kind"] == "sale" and any(payment["method"] == "credit"
            for payment in result["data"].get("payments", [])) for result in writes):
         resources.append("credit")
+    if any(result["kind"] == "purchase_create" and result["data"].get("status") == "received"
+           for result in writes):
+        resources.extend(["inventory", "analytics"])
+    resources = sorted(set(resources))
     entities = [{"kind": result["kind"], "id": result["data"].get("id")}
                 for result in writes if isinstance(result.get("data"), dict)]
     return {"status": final_status,
             "text": text, "cards": [{"kind": step["kind"], "label": step["label"], "data": step.get("data", {})}
-                                      for step in plan if not step["write"]],
+                                      for step in plan if not step["write"]] + [
+                {"kind": result["kind"], "label": result["label"], "data": result["data"]}
+                for result in writes],
             "results": results, "language": language,
             "request_id": state.get("request_id"),
             "transaction_id": entities[0]["id"] if len(entities) == 1 and
@@ -145,15 +172,18 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
             if member is None:
                 raise HTTPException(status_code=404, detail="Shop not found")
         return {"cursor": 0, "execution_plan": [], "tool_results": [], "validation_errors": [],
+                "clarification_needed": False,
                 "pending_confirmation": None, "selected_agents": [], "intents": [],
                 "extracted_entities": [], "forecast_results": [], "optimization_results": [],
-                "response_payload": {}, "execution_status": "processing", "edits": []}
+                "response_payload": {}, "execution_status": "processing", "edits": [], "quick_action": False}
 
     async def extract(state: AssistantState) -> dict:
         async with session_factory() as session:
-            names = (await session.scalars(select(Product.name).where(
+            products = (await session.scalars(select(Product).where(
                 Product.shop_id == UUID(state["shop_id"]), Product.active.is_(True)
             ).limit(500))).all()
+            names = [f"{product.name} | aliases: {', '.join(product.aliases or [])}"
+                     if product.aliases else product.name for product in products]
         batch = await provider.extract(state["latest_text"], state.get("messages", [])[:-1], names)
         intents = [intent.model_dump(mode="json") for intent in batch.intents]
         return {"detected_language": batch.language, "intents": intents,
@@ -175,17 +205,39 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
             except (ValueError, HTTPException) as exc:
                 message = exc.detail if isinstance(exc, HTTPException) else str(exc)
                 return {"cursor": state["cursor"] + 1,
-                        "validation_errors": [*state["validation_errors"], message]}
+                        "validation_errors": [*state["validation_errors"], message],
+                        "clarification_needed": state.get("clarification_needed", False) or isinstance(exc, NeedsClarification)}
         return {"cursor": state["cursor"] + 1,
                 "execution_plan": [*state["execution_plan"], step],
-                "tool_results": state["tool_results"] if step["write"] else [*state["tool_results"], {"write": False, "kind": step["kind"], "data": step.get("data", {})}]}
+                "tool_results": state["tool_results"] if step["write"] else [*state["tool_results"],
+                    {"index": state["cursor"], "write": False, "kind": step["kind"], "data": step.get("data", {})}]}
 
     def next_agent(state: AssistantState) -> str:
         if state["cursor"] < len(state["intents"]):
             return DOMAIN[state["intents"][state["cursor"]]["kind"]] + "_agent"
         if state["validation_errors"]:
             return "respond"
-        return "review" if any(step["write"] for step in state["execution_plan"]) else "respond"
+        return "quick" if any(step["write"] for step in state["execution_plan"]) else "respond"
+
+    async def quick(state: AssistantState) -> dict:
+        if len(state["intents"]) != 1 or len(state["execution_plan"]) != 1:
+            return {"quick_action": False}
+        intent = ExtractedIntent.model_validate(state["intents"][0])
+        step = state["execution_plan"][0]
+        if not intent.explicit_action or step["kind"] not in {"sale", "stock_receipt", "expense", "credit_repayment"}:
+            return {"quick_action": False}
+        data = step["data"]
+        if step["kind"] == "stock_receipt":
+            value = Decimal(str(data["quantity"])) * Decimal(str(data["unit_cost"]))
+        else:
+            value = Decimal(str(step.get("total") or data.get("amount", 0)))
+        async with session_factory() as session:
+            settings = await session.get(ShopSettings, UUID(state["shop_id"]))
+        allowed = bool(settings and settings.confirmation_mode == "quick" and value <= settings.quick_action_limit)
+        return {"quick_action": allowed, "execution_status": "approved" if allowed else "processing"}
+
+    def after_quick(state: AssistantState) -> str:
+        return "execute" if state["quick_action"] else "review"
 
     def review(state: AssistantState) -> dict:
         decision = interrupt({"request_id": state["request_id"], "language": state["detected_language"],
@@ -201,6 +253,7 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
     async def execute(state: AssistantState) -> dict:
         read_results = list(state["tool_results"])
         results = list(read_results)
+        final_plan = list(state["execution_plan"])
         errors: list[str] = []
         edits = {edit["index"]: StepEdit.model_validate(edit) for edit in state.get("edits", [])}
         async with session_factory() as session:
@@ -229,12 +282,31 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
                                     "label": current["label"], "data": result})
                 except (ValueError, HTTPException) as exc:
                     errors.append(exc.detail if isinstance(exc, HTTPException) else str(exc))
+            if not errors:
+                for index, original in enumerate(state["execution_plan"]):
+                    if original["write"] or original["kind"] not in {
+                        "sales_summary", "profit", "purchase_spending", "top_product", "inventory",
+                        "low_stock", "expiring", "credit_balance", "supplier_prices",
+                    }:
+                        continue
+                    try:
+                        current = await prepare_intent(session, UUID(state["shop_id"]), member,
+                                                       ExtractedIntent.model_validate(original["intent"]))
+                        final_plan[index] = current
+                        read_results = [row for row in read_results if row.get("index") != index]
+                        read_results.append({"index": index, "write": False, "kind": current["kind"],
+                                             "data": current.get("data", {})})
+                    except (ValueError, HTTPException) as exc:
+                        errors.append(exc.detail if isinstance(exc, HTTPException) else str(exc))
+                        break
             if errors:
                 await session.rollback()
-                results = read_results
+                results = list(state["tool_results"])
+                final_plan = list(state["execution_plan"])
             else:
                 await session.commit()
-        return {"tool_results": results, "validation_errors": errors,
+                results = [row for row in results if row.get("write")] + read_results
+        return {"tool_results": results, "execution_plan": final_plan, "validation_errors": errors,
                 "execution_status": "failed" if errors else "completed"}
 
     def respond(state: AssistantState) -> dict:
@@ -248,12 +320,14 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
         builder.add_node(domain + "_agent", agent_node)
         builder.add_edge(domain + "_agent", "supervisor")
     builder.add_node("review", review)
+    builder.add_node("quick", quick)
     builder.add_node("execute", execute)
     builder.add_node("respond", respond)
     builder.add_edge(START, "validate")
     builder.add_edge("validate", "extract")
     builder.add_edge("extract", "supervisor")
     builder.add_conditional_edges("supervisor", next_agent)
+    builder.add_conditional_edges("quick", after_quick)
     builder.add_conditional_edges("review", after_review)
     builder.add_edge("execute", "respond")
     builder.add_edge("respond", END)

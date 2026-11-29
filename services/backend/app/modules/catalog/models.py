@@ -14,7 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base_model import Base
@@ -57,6 +57,7 @@ class Product(Base):
     category_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     sku: Mapped[str] = mapped_column(String(80), nullable=False)
     name: Mapped[str] = mapped_column(String(140), nullable=False)
+    aliases: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     unit: Mapped[str] = mapped_column(String(20), nullable=False)
     purchase_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     selling_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)

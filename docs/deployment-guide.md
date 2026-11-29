@@ -12,7 +12,7 @@ Create a Neon project and a dedicated database or role for this app. Use a **dir
 
 On the host, copy `.env.production.example` to `.env.production`; this destination is gitignored. Set `APP_DOMAIN` to the public hostname without `https://`. Generate `BETTER_AUTH_SECRET` with at least 32 random characters. Set `DATABASE_URL` to the direct Neon URL with scheme `postgresql+asyncpg://` and query `ssl=verify-full`. Set `AUTH_DATABASE_URL` to the same direct database with scheme `postgresql://` and query `sslmode=verify-full`. Percent-encode special characters in URL passwords. The backend derives a psycopg checkpoint URL from `DATABASE_URL`, or you may set `CHECKPOINT_DATABASE_URL` explicitly.
 
-Keep `LLM_PROVIDER=mock` for a free deterministic demo. For GPT intent extraction, set `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and a model available to your account. Google login and password-reset SMTP are optional and need their respective credentials. For Google login, register `https://YOUR_DOMAIN/api/auth/callback/google` as the redirect URI.
+The default `LLM_PROVIDER=auto` uses GPT when `OPENAI_API_KEY` is set and the offline mock otherwise. Set `LLM_PROVIDER=mock` for a deterministic offline demo. Configure an OpenAI model available to your account. Google login and password-reset SMTP are optional and need their respective credentials. For Google login, register `https://YOUR_DOMAIN/api/auth/callback/google` as the redirect URI.
 
 ## 3. Build, migrate and start
 

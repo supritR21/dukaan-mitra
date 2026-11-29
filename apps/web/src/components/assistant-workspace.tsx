@@ -31,14 +31,19 @@ const hindiSuggestions = [
 ];
 const field = "dm-input";
 
-function CardView({ card, hindi }: { card: Card; hindi: boolean }) {
+function CardView({ card, hindi, shopId }: { card: Card; hindi: boolean; shopId: string }) {
   const data = card.data;
   const rows = (data.products ?? data.customers ?? data.quotes) as Record<string, unknown>[] | undefined;
   const trend = data.daily_trend as { date: string; revenue: string }[] | undefined;
   const forecasts = data.forecasts as { product_name: string; expected_demand: string | null; unit: string; data_sufficiency: string }[] | undefined;
-  const planItems = data.items as { product_name: string; quantity: string; unit: string; investment: string }[] | undefined;
+  const planItems = card.kind === "purchase_plan" ? data.items as { product_name: string; quantity: string; unit: string; investment: string }[] | undefined : undefined;
+  const saleItems = card.kind === "sale" ? data.items as { product_name: string; quantity: string; unit: string }[] | undefined : undefined;
+  const payments = data.payments as { method: string; amount: string }[] | undefined;
   return <div className="mt-3 rounded-xl border border-[#cce7d7] bg-[#f2faf5] p-3 text-sm text-[#172b24]">
     <p className="font-bold text-[#065f46]">{card.label}</p>
+    {saleItems && <div className="mt-2 space-y-1"><p>{saleItems.map(item => `${item.product_name} ${item.quantity} ${item.unit}`).join(" · ")}</p><p>{hindi ? "कुल बिक्री" : "Total sale"}: ₹{String(data.total_amount)}{payments?.length ? ` · ${payments.map(payment => `${payment.method.toUpperCase()} ₹${payment.amount}`).join(", ")}` : ""}</p>{data.gross_profit !== undefined && <p>{hindi ? "सकल लाभ" : "Gross profit"}: ₹{String(data.gross_profit)}</p>}</div>}
+    {card.kind === "purchase_create" && <p className="mt-2">{hindi ? "कुल खरीद" : "Purchase total"}: ₹{String(data.total_amount)} · {String(data.status)}</p>}
+    {(card.kind === "sale" || card.kind === "expense") && <Link href={`/shops/${shopId}/operations/${card.kind === "sale" ? "sales" : "expenses"}`} className="mt-2 inline-block font-semibold text-teal-800 underline">{hindi ? "सुधार या रद्द करने के विकल्प देखें" : "Review or reverse this record"}</Link>}
     {data.revenue !== undefined && <div className="mt-2 flex flex-wrap gap-3 text-slate-700"><span>{hindi ? "बिक्री" : "Sales"}: ₹{String(data.revenue)}</span><span>{hindi ? "सकल मुनाफ़ा" : "Gross profit"}: ₹{String(data.gross_profit)}</span><span>{hindi ? "लेनदेन" : "Transactions"}: {String(data.sales_count)}</span></div>}
     {data.outstanding !== undefined && <p className="mt-2">{String(data.customer_name)}: ₹{String(data.outstanding)}</p>}
     {rows && <div className="mt-2 space-y-1">{rows.length ? rows.slice(0, 12).map((row, i) => <p key={i} className="flex justify-between gap-3 border-t border-teal-100 pt-1"><span>{String(row.name ?? row.customer_name ?? row.supplier ?? (hindi ? "सामान" : "Item"))}</span><span>{card.kind === "top_product" ? `₹${row.gross_profit} ${hindi ? "सकल मुनाफ़ा" : "gross profit"}` : row.quantity !== undefined ? `${row.quantity} ${row.unit ?? ""}` : row.price !== undefined ? `₹${row.price}` : row.outstanding !== undefined ? `₹${row.outstanding}` : ""}</span></p>) : <p>{hindi ? "कोई रिकॉर्ड नहीं मिला।" : "No matching records."}</p>}</div>}
@@ -158,6 +163,7 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
       await businessStream(`${apiRoot}/conversations/${id}/messages/stream`, { request_id: crypto.randomUUID(), text: message }, (name, payload) => {
         if (name === "delta") setStreaming(value => value + String(payload.text ?? ""));
         if (name === "error") throw new Error(String(payload.detail ?? "Assistant request failed"));
+        if (name === "mutation") completed = true;
         if (name === "done") { spokenText = String(payload.text ?? ""); spokenLanguage = String(payload.language ?? ""); completed = payload.status === "completed"; }
       });
       operationFinished = true;
@@ -215,7 +221,7 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
           {!detail?.messages.length && (compact
             ? <div className="space-y-2"><p className="text-xs text-slate-600">{hindi ? "कोई सवाल पूछें या बिक्री दर्ज करें।" : "Ask a question or record a sale."}</p>{(hindi ? [hindiSuggestions[0], hindiSuggestions[2], hindiSuggestions[3]] : [suggestions[0], suggestions[2], suggestions[3]]).map(item => <button key={item} onClick={() => sendMessage(undefined, item)} className="block w-full rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-left text-sm hover:bg-teal-100">{item}</button>)}</div>
             : <div className="mx-auto max-w-xl py-12 text-center"><div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-[#eaf7ef] text-[#065f46]"><MessageCircle size={28} /></div><h3 className="mt-4 text-xl font-bold">{hindi ? "अपने व्यापार साथी से बात करें" : "Talk to your business partner"}</h3><p className="mt-2 text-sm text-[#64748b]">{hindi ? "सवाल पूछें या लेनदेन दर्ज करें। सहेजने से पहले हर बदलाव आप देखेंगे।" : "Try a question or record a transaction. You will review every change before it is saved."}</p><div className="mt-6 grid gap-2 sm:grid-cols-2">{(hindi ? hindiSuggestions : suggestions.slice(0, 4)).map(item => <button key={item} onClick={() => sendMessage(undefined, item)} className="rounded-xl border border-[#cce7d7] bg-[#f2faf5] p-3 text-left text-sm hover:bg-[#eaf7ef]">{item}</button>)}</div></div>)}
-          {detail?.messages.map(message => <div key={message.id} className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${message.role === "user" ? "ml-auto bg-teal-800 text-white" : "bg-slate-100"}`}><p className="whitespace-pre-wrap">{message.content}</p>{message.cards?.map((card, index) => <CardView key={index} card={card} hindi={hindi} />)}{message.role === "assistant" && speech.supported && <button type="button" onClick={() => speech.speak(message.content, undefined, true)} className="mt-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-teal-900 hover:bg-teal-100" aria-label={hindi ? "जवाब सुनें" : "Read this response aloud"}><Volume2 size={14} />{hindi ? "सुनें" : "Listen"}</button>}</div>)}
+          {detail?.messages.map(message => <div key={message.id} className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${message.role === "user" ? "ml-auto bg-teal-800 text-white" : "bg-slate-100"}`}><p className="whitespace-pre-wrap">{message.content}</p>{message.cards?.map((card, index) => <CardView key={index} card={card} hindi={hindi} shopId={shopId} />)}{message.role === "assistant" && speech.supported && <button type="button" onClick={() => speech.speak(message.content, undefined, true)} className="mt-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-teal-900 hover:bg-teal-100" aria-label={hindi ? "जवाब सुनें" : "Read this response aloud"}><Volume2 size={14} />{hindi ? "सुनें" : "Listen"}</button>}</div>)}
           {busy && streaming && <div className="max-w-[90%] rounded-2xl bg-slate-100 px-4 py-3 text-sm">{streaming}</div>}
           {busy && !streaming && <p role="status" className="text-sm text-[#64748b]">{hindi ? "जवाब तैयार हो रहा है…" : "Working…"}</p>}
           {detail?.pending && <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">

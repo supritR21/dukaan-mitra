@@ -34,6 +34,7 @@ const hindi: Record<string, string> = {
   "Minimum order": "न्यूनतम ऑर्डर", "Pack size": "पैक का आकार", "Lead time (days)": "आने में दिन",
   "Save price": "मूल्य सहेजें", "Receive stock": "स्टॉक प्राप्त करें", "Quantity": "मात्रा",
   "Unit cost": "इकाई लागत", "Expiry date (optional)": "समाप्ति तिथि (वैकल्पिक)",
+  "Product aliases": "उत्पाद के दूसरे नाम",
   "Adjust a batch": "बैच समायोजित करें", "Batch": "बैच", "Choose batch": "बैच चुनें",
   "Quantity change (+ or −)": "मात्रा में बदलाव (+ या −)", "Reason": "कारण",
   "Record adjustment": "बदलाव दर्ज करें", "Current stock": "मौजूदा स्टॉक",

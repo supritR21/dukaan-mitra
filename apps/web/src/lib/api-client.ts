@@ -85,6 +85,8 @@ export type Shop = {
   location: string;
   currency: string;
   preferred_language: string;
+  confirmation_mode: "always" | "quick";
+  quick_action_limit: string;
   role: "owner" | "employee";
   is_demo: boolean;
   demo_purchase_budget: string | null;
@@ -94,6 +96,7 @@ export type Product = {
   id: string;
   sku: string;
   name: string;
+  aliases: string[];
   unit: string;
   purchase_price: string;
   selling_price: string;
