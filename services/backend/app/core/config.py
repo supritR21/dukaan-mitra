@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     auth_audience: str = "dukaan-mitra-api"
     llm_provider: str = "mock"
     openai_api_key: str | None = None
-    openai_model: str = "gpt-6.2-sol"
+    openai_model: str = "gpt-6-luna"
 
     @property
     def checkpoint_url(self) -> str:
