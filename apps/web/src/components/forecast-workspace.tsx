@@ -6,6 +6,7 @@ import { TrendingUp } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { businessApi, type Shop } from "@/lib/api-client";
 import { ShopPageHeader } from "@/components/shop-page-header";
+import { useDashboardLanguage } from "@/components/dashboard-shell";
 
 type Forecast = {
   id: string; product_id: string; product_name: string; unit: string; generated_at: string;
@@ -21,6 +22,7 @@ const number = (value: string | number | null) => value === null ? "—" : new I
 export function ForecastWorkspace({ shopId }: { shopId: string }) {
   const root = `/shops/${shopId}`;
   const queryClient = useQueryClient();
+  const language = useDashboardLanguage();
   const [horizon, setHorizon] = useState(7);
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -29,7 +31,7 @@ export function ForecastWorkspace({ shopId }: { shopId: string }) {
   const latest = useQuery({ queryKey: ["forecasts", shopId], queryFn: () => businessApi<Result>(`${root}/forecasts/latest`) });
   const rows = latest.data?.forecasts ?? [];
   const active = rows.find(row => row.id === selected) ?? rows[0];
-  const hindi = shop.data?.preferred_language === "hi";
+  const hindi = language === "hi";
 
   async function generate() {
     setBusy(true); setError("");
@@ -43,7 +45,7 @@ export function ForecastWorkspace({ shopId }: { shopId: string }) {
     finally { setBusy(false); }
   }
 
-  return <div className="min-h-screen bg-[#f8faf7] text-[#172b24]">
+  return <div className="min-w-0 bg-[#f8faf7] text-[#172b24]">
     <ShopPageHeader shopId={shopId} title={hindi ? "मांग का पूर्वानुमान" : "Demand forecasts"} subtitle={shop.data?.name ?? "Your shop"} icon={TrendingUp} active="forecasts" hindi={hindi} />
     <main className="mx-auto max-w-7xl space-y-5 p-4 md:p-6">
       <section className="dm-card p-5 md:p-6"><div className="flex flex-wrap items-end justify-between gap-4">

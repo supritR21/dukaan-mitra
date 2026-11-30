@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { businessApi, type Shop } from "@/lib/api-client";
 import { ShopPageHeader } from "@/components/shop-page-header";
+import { useDashboardLanguage } from "@/components/dashboard-shell";
 
 type Preferences = { enabled: boolean; low_stock: boolean; expiry: boolean; overdue_credit: boolean;
   daily_summary: boolean; weekly_summary: boolean; scheduled_enabled: boolean };
@@ -29,7 +30,7 @@ export function NotificationsWorkspace({ shopId }: { shopId: string }) {
   const inbox = useQuery({ queryKey: ["notification-inbox", shopId],
     queryFn: () => businessApi<Notice[]>(`${root}/notifications`) });
   const values = draft ?? preferences.data;
-  const hindi = shop.data?.preferred_language === "hi";
+  const hindi = useDashboardLanguage() === "hi";
 
   async function save() {
     if (!values) return;
@@ -61,7 +62,7 @@ export function NotificationsWorkspace({ shopId }: { shopId: string }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
-  return <div className="min-h-screen bg-[#f8faf7] text-[#172b24]">
+  return <div className="min-w-0 bg-[#f8faf7] text-[#172b24]">
     <ShopPageHeader shopId={shopId} title={hindi ? "सूचनाएँ" : "Notifications"} subtitle={shop.data?.name ?? "Your shop"} icon={Bell} active="notifications" hindi={hindi} />
     <main className="mx-auto grid max-w-7xl gap-5 p-4 md:p-6 lg:grid-cols-[minmax(260px,1fr)_minmax(0,2fr)]">
       <section className="dm-card self-start p-5 md:p-6"><p className="dm-eyebrow">Your choices</p><h2 className="mt-1 text-lg font-bold">Preferences</h2><p className="mt-1 text-xs leading-6 text-[#64748b]">Choose which business alerts appear in your inbox. You can check for alerts at any time.</p>

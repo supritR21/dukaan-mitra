@@ -7,6 +7,7 @@ import { Check, CircleHelp, Maximize2, MessageCircle, Plus, RotateCcw, Send, Squ
 import { businessApi, businessStream, type Shop } from "@/lib/api-client";
 import { useAssistantSpeech } from "@/lib/use-assistant-speech";
 import { ShopPageHeader } from "@/components/shop-page-header";
+import { useDashboardLanguage } from "@/components/dashboard-shell";
 
 type Conversation = { id: string; title: string; pending_request_id: string | null; updated_at: string };
 type Card = { kind: string; label: string; data: Record<string, unknown> };
@@ -68,7 +69,6 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [text, setText] = useState(initialPrompt);
-  const [displayLanguage, setDisplayLanguage] = useState<"en" | "hi" | null>(null);
   const [busy, setBusy] = useState(false);
   const [streaming, setStreaming] = useState("");
   const [error, setError] = useState("");
@@ -78,6 +78,7 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const speech = useAssistantSpeech();
   const queryClient = useQueryClient();
+  const dashboardLanguage = useDashboardLanguage();
 
   async function refreshBusinessData() {
     const scopedKeys = new Set([
@@ -123,10 +124,6 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
   }, [detail?.messages.length, streaming, detail?.pending]);
 
   useEffect(() => { if (compact) inputRef.current?.focus({ preventScroll: true }); }, [compact]);
-  useEffect(() => {
-    const saved = window.localStorage.getItem(`dukaan-language-${shopId}`);
-    if (saved === "en" || saved === "hi") Promise.resolve().then(() => setDisplayLanguage(saved));
-  }, [shopId]);
 
   async function openConversation(id: string) {
     setError("");
@@ -214,13 +211,13 @@ export function AssistantWorkspace({ shopId, compact = false, onClose, initialPr
     finally { setBusy(false); }
   }
 
-  const hindi = (displayLanguage ?? shop?.preferred_language) === "hi";
-  return <div className={compact ? "flex h-full min-h-0 flex-col bg-[#f8faf7] text-[#172b24]" : "min-h-screen bg-[#f8faf7] text-[#172b24]"}>
+  const hindi = dashboardLanguage === "hi";
+  return <div className={compact ? "flex h-full min-h-0 flex-col bg-[#f8faf7] text-[#172b24]" : "min-w-0 bg-[#f8faf7] text-[#172b24]"}>
     {compact ? <header className="border-b border-[#e2e8e4] bg-white px-3 py-2"><div className="flex items-center gap-3"><div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#065f46] text-white"><MessageCircle size={21} /></div><div className="min-w-0 flex-1"><h1 className="text-base font-bold">{hindi ? "व्यापार सहायक" : "Business assistant"}</h1><p className="truncate text-xs text-[#64748b]">{shop?.name ?? "DukaanMitra"} · Hindi, English, Hinglish</p></div><Link href={`${root}/assistant`} onClick={onClose} className="rounded-lg p-2 text-[#065f46] hover:bg-[#eaf7ef]" aria-label="Open full assistant page"><Maximize2 size={18} /></Link><button type="button" onClick={onClose} className="rounded-lg p-2 text-[#64748b] hover:bg-[#f8faf7]" aria-label="Close assistant"><X size={20} /></button></div></header> : <ShopPageHeader shopId={shopId} title={hindi ? "व्यापार सहायक" : "Business assistant"} subtitle={shop?.name ?? "Your shop"} icon={MessageCircle} active="assistant" hindi={hindi} />}
     <main className={compact ? "flex min-h-0 flex-1 flex-col gap-2 p-2" : "mx-auto grid max-w-7xl gap-5 p-4 md:p-6 lg:grid-cols-[280px_minmax(0,1fr)]"}>
       {compact ? <div className="flex shrink-0 items-center gap-2"><button type="button" onClick={newConversation} className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#065f46] text-white hover:bg-[#064e3b]" aria-label={hindi ? "नई बातचीत" : "New conversation"}><Plus size={19} /></button><select aria-label={hindi ? "बातचीत चुनें" : "Choose conversation"} value={selected ?? ""} onChange={event => { if (event.target.value) void openConversation(event.target.value); else { setSelected(null); setDetail(null); } }} className="dm-input min-w-0 flex-1"><option value="">{hindi ? "नई बातचीत" : "New conversation"}</option>{conversations.map(item => <option key={item.id} value={item.id}>{item.title}{item.pending_request_id ? hindi ? " · मंज़ूरी बाकी" : " · Awaiting approval" : ""}</option>)}</select><Link href="/voice/setup" className="rounded-lg border border-[#e2e8e4] p-2 text-[#065f46]" aria-label={hindi ? "बोलकर लिखने की मदद" : "Voice setup"}><CircleHelp size={17} /></Link></div> : <aside className="dm-card p-3 lg:min-h-[75vh]"><button onClick={newConversation} className="dm-button w-full"><Plus size={18} /> {hindi ? "नई बातचीत" : "New conversation"}</button><h2 className="dm-eyebrow mt-6 px-2">{hindi ? "बातचीत" : "Conversations"}</h2><div className="mt-2 flex gap-2 overflow-x-auto lg:block lg:space-y-1">{conversations.map(item => <button key={item.id} onClick={() => openConversation(item.id)} className={`min-w-40 rounded-xl px-3 py-2 text-left text-sm lg:w-full ${selected === item.id ? "bg-[#eaf7ef] font-bold text-[#065f46]" : "hover:bg-[#f8faf7]"}`}><span className="block truncate">{item.title}</span>{item.pending_request_id && <span className="text-xs text-[#d97706]">{hindi ? "मंज़ूरी बाकी" : "Awaiting approval"}</span>}</button>)}</div><div className="mt-5 rounded-xl border border-[#e2e8e4] bg-[#f8faf7] p-3 text-sm"><p className="font-bold">{hindi ? "बोलकर लिखें" : "Dictate with Wispr Flow"}</p><p className="mt-1 text-xs leading-6 text-[#64748b]">{hindi ? "नीचे संदेश बॉक्स चुनें, Flow का शॉर्टकट दबाएँ, फिर लिखे हुए शब्द जाँचें।" : "Focus the message box, use your Flow shortcut, then review the inserted words."}</p><Link href="/voice/setup" className="mt-2 inline-block text-xs font-bold text-[#065f46] underline">{hindi ? "सेटअप देखें" : "Setup instructions"}</Link></div></aside>}
       <section className={compact ? "flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#e2e8e4] bg-white" : "dm-card flex min-h-[75vh] flex-col overflow-hidden"}>
-        <div className={`flex items-center justify-between gap-3 border-b border-[#e2e8e4] ${compact ? "px-3 py-2" : "px-5 py-4"}`}><div className="min-w-0"><h2 className="truncate font-bold">{detail?.title ?? (hindi ? "आज मैं कैसे मदद करूँ?" : "How can I help your shop today?")}</h2><p className="text-xs text-[#64748b]">{hindi ? "बिक्री, स्टॉक, उधार, खर्च और आपूर्तिकर्ताओं के बारे में पूछें।" : "Ask about sales, stock, credit, expenses, and suppliers."}</p></div><label className="shrink-0"><span className="sr-only">Assistant display language</span><select aria-label="Assistant display language" value={hindi ? "hi" : "en"} onChange={event => { const value = event.target.value as "en" | "hi"; setDisplayLanguage(value); window.localStorage.setItem(`dukaan-language-${shopId}`, value); }} className="rounded-lg border border-[#e2e8e4] bg-white px-2 py-1.5 text-xs font-bold"><option value="en">EN</option><option value="hi">हिन्दी</option></select></label></div>
+        <div className={`flex items-center justify-between gap-3 border-b border-[#e2e8e4] ${compact ? "px-3 py-2" : "px-5 py-4"}`}><div className="min-w-0"><h2 className="truncate font-bold">{detail?.title ?? (hindi ? "आज मैं कैसे मदद करूँ?" : "How can I help your shop today?")}</h2><p className="text-xs text-[#64748b]">{hindi ? "बिक्री, स्टॉक, उधार, खर्च और आपूर्तिकर्ताओं के बारे में पूछें।" : "Ask about sales, stock, credit, expenses, and suppliers."}</p></div>{compact && <label className="shrink-0"><span className="sr-only">Assistant display language</span><select aria-label="Assistant display language" value={hindi ? "hi" : "en"} onChange={event => { const value = event.target.value as "en" | "hi"; window.dispatchEvent(new CustomEvent("dukaan:language-change", { detail: value })); }} className="rounded-lg border border-[#e2e8e4] bg-white px-2 py-1.5 text-xs font-bold"><option value="en">EN</option><option value="hi">हिन्दी</option></select></label>}</div>
         <div ref={messagesRef} className={compact ? "min-h-0 flex-1 space-y-3 overflow-y-auto p-3" : "max-h-[62vh] min-h-[45vh] flex-1 space-y-4 overflow-y-auto p-4 md:p-6"} aria-live="polite">
           {!detail?.messages.length && (compact
             ? <div className="space-y-2"><p className="text-xs text-slate-600">{hindi ? "कोई सवाल पूछें या बिक्री दर्ज करें।" : "Ask a question or record a sale."}</p>{(hindi ? [hindiSuggestions[0], hindiSuggestions[2], hindiSuggestions[3]] : [suggestions[0], suggestions[2], suggestions[3]]).map(item => <button key={item} onClick={() => sendMessage(undefined, item)} className="block w-full rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-left text-sm hover:bg-teal-100">{item}</button>)}</div>

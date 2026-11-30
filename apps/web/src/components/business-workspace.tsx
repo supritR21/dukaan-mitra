@@ -1,14 +1,15 @@
 "use client";
 
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import Papa from "papaparse";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BarChart3, Bell, Boxes, Calculator, ChevronLeft, ChevronRight, CreditCard, LayoutDashboard, Menu, MessageCircle, Package, Plus, ReceiptText, Search, ShoppingCart, Store, TrendingUp, Truck, Users } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import { businessApi, businessHtml, type Product, type Shop } from "@/lib/api-client";
 import { BusinessDashboard, SalesChart, type BusinessSummary, type InventoryAlerts } from "@/components/business-dashboard";
-import { translate, type BusinessLanguage } from "@/lib/business-i18n";
+import { translate } from "@/lib/business-i18n";
 import { type BusinessSection } from "@/lib/business-sections";
+import { useDashboardLanguage } from "@/components/dashboard-shell";
 
 type Category = { id: string; name: string };
 type Supplier = { id: string; name: string; phone: string | null };
@@ -24,15 +25,15 @@ type Quote = { supplier_id: string; supplier_name: string; quoted_price: string;
 type Overdue = { customer_id: string; overdue_amount: string; oldest_due_at: string };
 type Line = { product_id: string; quantity: string; unit_price: string; unit_cost: string; expiry_date: string };
 const tabs = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "sales", label: "Sales", icon: ReceiptText },
-  { id: "inventory", label: "Inventory", icon: Boxes },
-  { id: "credit", label: "Customers & credit", icon: Users },
-  { id: "expenses", label: "Expenses", icon: CreditCard },
-  { id: "suppliers", label: "Suppliers", icon: Truck },
-  { id: "purchases", label: "Purchases", icon: ShoppingCart },
-  { id: "products", label: "Products", icon: Package },
-  { id: "reports", label: "Reports", icon: BarChart3 },
+  { id: "overview", label: "Overview" },
+  { id: "sales", label: "Sales" },
+  { id: "inventory", label: "Inventory" },
+  { id: "credit", label: "Customers & credit" },
+  { id: "expenses", label: "Expenses" },
+  { id: "suppliers", label: "Suppliers" },
+  { id: "purchases", label: "Purchases" },
+  { id: "products", label: "Products" },
+  { id: "reports", label: "Reports" },
 ] as const;
 const input = "dm-input";
 const button = "dm-button";
@@ -61,14 +62,9 @@ function MoreButton({ label, loading, onClick }: { label: string; loading: boole
 export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; section: BusinessSection }) {
   const root = `/shops/${shopId}`;
   const queryClient = useQueryClient();
-  const [selectedLanguage, setSelectedLanguage] = useState<BusinessLanguage | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [navSearch, setNavSearch] = useState("");
+  const language = useDashboardLanguage();
   const [listSearch, setListSearch] = useState("");
   const [listSort, setListSort] = useState<"default" | "asc" | "desc">("default");
-  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
-  const [quickSearchText, setQuickSearchText] = useState("");
-  const quickSearchRef = useRef<HTMLInputElement>(null);
   const [statement, setStatement] = useState<Statement | null>(null);
   const [saleLines, setSaleLines] = useState<Line[]>([emptyLine()]);
   const [purchaseLines, setPurchaseLines] = useState<Line[]>([emptyLine()]);
@@ -177,7 +173,6 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
   });
   const todaySummary = summaryIsToday ? summary : todayQuery.data;
   const month = summaryIsMonth ? summary : monthQuery.data;
-  const language = selectedLanguage ?? (shop?.preferred_language === "hi" ? "hi" : "en");
   const t = (text: string) => translate(language, text);
   const queries = [shopQuery, ...(needsCategories ? [categoriesQuery] : []), ...(needsProducts ? [productsQuery] : []),
     ...(needsSuppliers ? [suppliersQuery] : []), ...(needsCustomers ? [customersQuery] : []),
@@ -195,17 +190,10 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
     ?? null;
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(`dukaan-language-${shopId}`);
-    if (saved === "en" || saved === "hi") Promise.resolve().then(() => setSelectedLanguage(saved));
-  }, [shopId]);
-  useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 5500);
     return () => window.clearTimeout(timer);
   }, [notice]);
-  useEffect(() => {
-    if (quickSearchOpen) quickSearchRef.current?.focus();
-  }, [quickSearchOpen]);
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: queryPrefix });
@@ -414,40 +402,9 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
   if (loading) return <main className="mx-auto max-w-6xl space-y-5 px-4 py-8 md:px-6" aria-busy="true"><div className="h-8 w-48 animate-pulse rounded-lg bg-slate-200" /><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{[1, 2, 3, 4, 5, 6].map(item => <div key={item} className="h-32 animate-pulse rounded-2xl bg-slate-200" />)}</div><p className="sr-only">{t("Loading business workspace…")}</p></main>;
   if (!shop) return <main className="mx-auto max-w-6xl px-6 py-12"><Link href="/shops">← {t("Switch shop")}</Link><p role="alert" className="mt-5 text-red-700">{error || (queryError instanceof Error ? queryError.message : "Shop could not be loaded.")}</p><button type="button" onClick={() => void refresh()} className={`mt-4 ${secondary}`}>{t("Retry")}</button></main>;
 
-  return <main className={`mx-auto grid min-h-dvh max-w-[1600px] gap-0 lg:h-dvh lg:min-h-0 lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden ${sidebarCollapsed ? "lg:grid-cols-[78px_minmax(0,1fr)]" : "lg:grid-cols-[260px_minmax(0,1fr)]"}`}>
-    <aside aria-label="Shop navigation" className="business-scroll hidden border-r border-[#e2e8e4] bg-white px-3 py-5 lg:block lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain">
-      <div className={`flex items-center gap-2 px-1 ${sidebarCollapsed ? "flex-col" : "justify-between"}`}><Link href="/shops" className="flex items-center gap-2 overflow-hidden font-extrabold tracking-tight text-[#065f46]" title="DukaanMitra"><span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#065f46] text-white"><Store size={19} /></span>{!sidebarCollapsed && <span>DukaanMitra</span>}</Link><button type="button" onClick={() => { setNavSearch(""); setSidebarCollapsed(value => !value); }} className="rounded-lg p-2 text-[#64748b] hover:bg-[#f0f7f1]" aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}>{sidebarCollapsed ? <ChevronRight size={17} /> : <ChevronLeft size={17} />}</button></div>
-      <Link href="/shops" className={`mt-6 flex items-center gap-3 rounded-xl border border-[#e2e8e4] p-3 hover:bg-[#f8faf7] ${sidebarCollapsed ? "justify-center" : ""}`} title={shop.name}><span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#eaf7ef] font-bold text-[#065f46]">{shop.name.slice(0, 1).toUpperCase()}</span>{!sidebarCollapsed && <span className="min-w-0 flex-1"><strong className="block truncate text-xs">{shop.name}</strong><span className="block truncate text-[11px] text-[#64748b]">{shop.location || t("Switch shop")}</span></span>}{!sidebarCollapsed && <ChevronRight size={14} className="text-[#64748b]" />}</Link>
-      {!sidebarCollapsed && <label className="mt-5 flex items-center gap-2 rounded-xl border border-[#e2e8e4] bg-[#f8faf7] px-3 text-[#64748b]"><Search size={16} /><input aria-label="Find navigation page" value={navSearch} onChange={event => setNavSearch(event.target.value)} placeholder="Find a page…" className="w-full bg-transparent py-2.5 text-xs outline-none" /></label>}
-      <nav aria-label="Business sections" className="mt-5 space-y-5">
-        {[
-          { title: "Workspace", links: [{ id: "overview", label: "Overview", icon: LayoutDashboard, href: `${root}/operations` }, { id: "assistant", label: "Business assistant", icon: MessageCircle, href: `${root}/assistant` }] },
-          { title: "Business management", links: tabs.filter(item => ["sales", "inventory", "credit", "expenses", "suppliers", "purchases", "products"].includes(item.id)).map(item => ({ ...item, href: `${root}/operations/${item.id}` })) },
-          { title: "Business intelligence", links: [{ id: "reports", label: "Reports", icon: BarChart3, href: `${root}/operations/reports` }, { id: "forecasts", label: "Demand forecasts", icon: TrendingUp, href: `${root}/forecasts` }, { id: "planner", label: "Purchase planner", icon: Calculator, href: `${root}/planner` }] },
-          { title: "Settings", links: [{ id: "notifications", label: "Notifications", icon: Bell, href: `${root}/notifications` }, { id: "shop", label: "Shop access", icon: Store, href: root }] },
-        ].map(group => {
-          const links = group.links.filter(item => !navSearch || item.label.toLowerCase().includes(navSearch.toLowerCase()));
-          return links.length ? <div key={group.title}>{!sidebarCollapsed && <p className="px-3 text-[10px] font-extrabold uppercase tracking-[.13em] text-[#64748b]">{group.title}</p>}<div className="mt-2 space-y-0.5">{links.map(item => { const Icon = item.icon; return <Link key={item.id} href={item.href} title={t(item.label)} aria-current={tab === item.id ? "page" : undefined} className={`flex min-h-10 items-center gap-3 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${tab === item.id ? "bg-[#e9f7ef] text-[#065f46]" : "text-[#52615b] hover:bg-[#f3f8f4] hover:text-[#065f46]"} ${sidebarCollapsed ? "justify-center" : ""}`}><Icon size={17} className="shrink-0" aria-hidden="true" />{!sidebarCollapsed && <span>{t(item.label)}</span>}</Link>; })}</div></div> : null;
-        })}
-      </nav>
-    </aside>
-    <div aria-label="Business content" className="business-scroll min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain">
-    <div className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8e4] bg-white/95 px-4 py-3 backdrop-blur-sm md:px-7"><div className="flex min-w-0 items-center gap-2 text-xs text-[#64748b]"><Link href="/shops" className="hover:text-[#065f46]">Shops</Link><ChevronRight size={14} /><span className="truncate">{shop.name}</span><ChevronRight size={14} /><strong className="text-[#172b24]">{t(tabs.find(item => item.id === tab)?.label ?? "Overview")}</strong></div><div className="flex items-center gap-2"><button type="button" onClick={() => setQuickSearchOpen(true)} aria-label="Search pages" className="rounded-lg border border-[#e2e8e4] p-2 text-[#52615b] hover:bg-[#f8faf7]"><Search size={17} /></button><label htmlFor="business-language" className="sr-only">{t("Language")}</label><select id="business-language" value={language} onChange={event => { const next = event.target.value as BusinessLanguage; setSelectedLanguage(next); window.localStorage.setItem(`dukaan-language-${shopId}`, next); document.documentElement.lang = next; }} className="rounded-lg border border-[#e2e8e4] bg-white px-2 py-2 text-xs font-semibold"><option value="en">English</option><option value="hi">हिन्दी</option></select><Link href={`${root}/notifications`} aria-label="Notifications" className="rounded-lg border border-[#e2e8e4] p-2 text-[#52615b] hover:bg-[#f8faf7]"><Bell size={17} /></Link><Link href={root} aria-label="Shop profile and access" className="flex size-9 items-center justify-center rounded-full bg-[#eaf7ef] text-xs font-extrabold text-[#065f46]">{shop.name.slice(0, 1).toUpperCase()}</Link></div></div>
-    <div className="mx-auto max-w-[1320px] px-4 py-6 md:px-7 md:py-8">
+  return <div className="mx-auto max-w-[1320px] px-4 py-6 md:px-7 md:py-8">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="dm-eyebrow">{t("Business workspace")}</p><h1 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">{t(tabs.find(item => item.id === tab)?.label ?? "Overview")}</h1></div>{tab !== "overview" && tab !== "reports" && <div className="flex flex-wrap gap-2"><label className="flex min-h-11 items-center gap-2 rounded-xl border border-[#e2e8e4] bg-white px-3 text-[#64748b]"><Search size={17} /><input aria-label="Search loaded records on this page" value={listSearch} onChange={event => setListSearch(event.target.value)} placeholder="Search loaded records…" className="w-48 bg-transparent text-sm text-[#172b24] outline-none" /></label><select aria-label="Sort loaded records" value={listSort} onChange={event => setListSort(event.target.value as "default" | "asc" | "desc")} className="rounded-xl border border-[#e2e8e4] bg-white px-3 text-xs font-bold text-[#065f46]"><option value="default">Default order</option><option value="asc">{["sales", "expenses", "purchases"].includes(tab) ? "Oldest first" : "Name A–Z"}</option><option value="desc">{["sales", "expenses", "purchases"].includes(tab) ? "Newest first" : "Name Z–A"}</option></select></div>}</div>
     {shop.is_demo && <p className="mt-3 inline-block rounded-lg bg-amber-100 px-3 py-2 text-xs font-semibold text-amber-900">{t("Synthetic demo data")}</p>}
-    <details className="sticky top-2 z-30 mt-5 rounded-2xl border border-teal-200 bg-white shadow-sm lg:hidden">
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-2xl px-4 py-3 font-semibold text-teal-900 [&::-webkit-details-marker]:hidden"><Menu size={19} aria-hidden="true" />{language === "hi" ? "मेन्यू" : "Menu"}<span className="ml-auto text-sm font-normal text-slate-600">{t(tabs.find(item => item.id === tab)?.label ?? "Overview")}</span></summary>
-      <nav aria-label="Business sections" className="business-scroll grid max-h-[60dvh] gap-1 overflow-y-auto border-t border-teal-100 p-2 overscroll-contain">
-        <Link href="/shops" className="rounded-xl px-3 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50">← {t("Switch shop")}</Link>
-        <Link href={`${root}/assistant`} className="rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-950 hover:bg-amber-100">{language === "hi" ? "व्यापार सहायक" : "Business assistant"}</Link>
-        <Link href={`${root}/forecasts`} className="rounded-xl bg-teal-50 px-3 py-2 text-sm font-semibold text-teal-950 hover:bg-teal-100">{language === "hi" ? "मांग का पूर्वानुमान" : "Demand forecasts"}</Link>
-        <Link href={`${root}/planner`} className="rounded-xl bg-teal-50 px-3 py-2 text-sm font-semibold text-teal-950 hover:bg-teal-100">{language === "hi" ? "स्मार्ट खरीद योजना" : "Smart Purchase Planner"}</Link>
-        <Link href={`${root}/notifications`} className="rounded-xl bg-teal-50 px-3 py-2 text-sm font-semibold text-teal-950 hover:bg-teal-100">{language === "hi" ? "सूचनाएँ" : "Notifications"}</Link>
-        {tabs.map(item => <Link key={item.id} href={item.id === "overview" ? `${root}/operations` : `${root}/operations/${item.id}`} aria-current={tab === item.id ? "page" : undefined} className={`rounded-xl px-3 py-2 text-sm font-semibold ${tab === item.id ? "bg-teal-800 text-white" : "text-slate-700 hover:bg-teal-50"}`}>{t(item.label)}</Link>)}
-        <Link href={root} className="rounded-xl border-t border-slate-200 px-3 py-2 text-sm font-semibold text-teal-800">{t(shop.role === "owner" ? "Shop access" : "Shop details")} →</Link>
-      </nav>
-    </details>
     {(error || queryError) && <div role="alert" className="mt-5 rounded-xl bg-red-50 p-4 text-red-800"><p>{error || (queryError instanceof Error ? queryError.message : "Could not load shop data.")}</p>{queryError && <button type="button" onClick={() => void refresh()} className="mt-2 font-semibold underline">{t("Retry")}</button>}</div>}
     {notice && <p role="status" className="fixed bottom-4 left-4 z-50 max-w-[min(420px,calc(100vw-2rem))] rounded-xl border border-[#b9d5c7] bg-white p-4 text-sm font-semibold text-[#065f46] shadow-xl">{notice}</p>}
     {(productsQuery.hasNextPage && needsProducts || suppliersQuery.hasNextPage && needsSuppliers || customersQuery.hasNextPage && needsCustomers || batchesQuery.hasNextPage && tab === "inventory") && <div className="mt-4 flex flex-wrap gap-2" aria-label="Load more choices">
@@ -504,15 +461,5 @@ export function BusinessWorkspace({ shopId, section: tab }: { shopId: string; se
       {tab === "purchases" && purchasesQuery.hasNextPage && <MoreButton label={language === "hi" ? "और खरीद दिखाएँ" : "Load more purchases"} loading={purchasesQuery.isFetchingNextPage} onClick={() => void purchasesQuery.fetchNextPage()} />}
       {tab === "credit" && balancesQuery.hasNextPage && <MoreButton label={language === "hi" ? "और बकाया दिखाएँ" : "Load more balances"} loading={balancesQuery.isFetchingNextPage} onClick={() => void balancesQuery.fetchNextPage()} />}
     </div>
-    </div>
-    </div>
-    {quickSearchOpen && <div className="fixed inset-0 z-[70] flex items-start justify-center bg-[#172b24]/45 px-4 pt-[12dvh]" onMouseDown={event => { if (event.target === event.currentTarget) setQuickSearchOpen(false); }}><div role="dialog" aria-modal="true" aria-label="Find a shop page" onKeyDown={event => { if (event.key === "Escape") setQuickSearchOpen(false); }} className="dm-card w-full max-w-lg overflow-hidden shadow-2xl"><div className="flex items-center gap-3 border-b border-[#e2e8e4] p-4"><Search size={19} className="text-[#065f46]" /><input ref={quickSearchRef} aria-label="Find a shop page" value={quickSearchText} onChange={event => setQuickSearchText(event.target.value)} placeholder="Search pages…" className="min-w-0 flex-1 bg-transparent text-sm outline-none" /><button type="button" onClick={() => setQuickSearchOpen(false)} className="rounded-lg px-2 py-1 text-xs font-bold text-[#64748b] hover:bg-[#f8faf7]">Esc</button></div><nav aria-label="Search results" className="business-scroll max-h-[50dvh] overflow-y-auto p-2">{[
-      ...tabs.map(item => ({ label: item.label, href: item.id === "overview" ? `${root}/operations` : `${root}/operations/${item.id}` })),
-      { label: "Business assistant", href: `${root}/assistant` },
-      { label: "Demand forecasts", href: `${root}/forecasts` },
-      { label: "Smart Purchase Planner", href: `${root}/planner` },
-      { label: "Notifications", href: `${root}/notifications` },
-      { label: "Shop access", href: root },
-    ].filter(item => t(item.label).toLocaleLowerCase().includes(quickSearchText.toLocaleLowerCase())).map(item => <Link key={item.href} href={item.href} onClick={() => setQuickSearchOpen(false)} className="flex items-center justify-between rounded-lg px-3 py-3 text-sm font-semibold hover:bg-[#eaf7ef] hover:text-[#065f46]">{t(item.label)}<ChevronRight size={15} /></Link>)}{![...tabs.map(item => item.label), "Business assistant", "Demand forecasts", "Smart Purchase Planner", "Notifications", "Shop access"].some(label => t(label).toLocaleLowerCase().includes(quickSearchText.toLocaleLowerCase())) && <p className="p-4 text-sm text-[#64748b]">No matching pages.</p>}</nav></div></div>}
-  </main>;
+  </div>;
 }

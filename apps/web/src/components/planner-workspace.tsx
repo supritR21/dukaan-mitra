@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Calculator, Download, Sparkles, TrendingUp, Wallet, AlertTriangle } from "lucide-react";
 import { businessApi, type Product, type Shop } from "@/lib/api-client";
 import { ShopPageHeader } from "@/components/shop-page-header";
+import { useDashboardLanguage } from "@/components/dashboard-shell";
 
 type PlanItem = { product_id: string; product_name: string; supplier_name: string; supplier_id: string;
   quantity: string; unit: string; investment: string; expected_revenue: string; expected_profit: string;
@@ -36,7 +37,7 @@ export function PlannerWorkspace({ shopId }: { shopId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const plan = latest.data;
-  const hindi = shop.data?.preferred_language === "hi";
+  const hindi = useDashboardLanguage() === "hi";
   const hasEdits = Boolean(plan?.status === "draft" && Object.keys(edits).length);
   const preview = plan?.items.reduce((sum, item) => {
     const quantity = Math.max(0, Number(edits[item.product_id] ?? item.quantity) || 0);
@@ -92,7 +93,7 @@ export function PlannerWorkspace({ shopId }: { shopId: string }) {
     finally { setBusy(false); }
   }
 
-  return <div className="min-h-screen bg-[#f8faf7] text-[#172b24]">
+  return <div className="min-w-0 bg-[#f8faf7] text-[#172b24]">
     <ShopPageHeader shopId={shopId} title={hindi ? "स्मार्ट खरीद योजना" : "Smart Purchase Planner"} subtitle={shop.data?.name ?? "Your shop"} icon={Calculator} active="planner" hindi={hindi} />
     <main className="mx-auto max-w-7xl space-y-5 p-4 md:p-6">
       <div className="relative overflow-hidden rounded-[24px] bg-[#065f46] p-6 text-white md:p-8"><div className="pointer-events-none absolute -right-10 -top-20 size-60 rounded-full border border-white/15" /><p className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-[#a7e8c0]"><Sparkles size={15} /> {hindi ? "समझदारी से खरीदें" : "Plan with purpose"}</p><h2 className="mt-3 max-w-xl text-2xl font-extrabold leading-tight md:text-3xl">{hindi ? "अगली खरीद का बजट सही जगह लगाएँ।" : "Put your next purchase budget to work."}</h2><p className="mt-3 max-w-2xl text-sm leading-7 text-[#d6ecdf]">{hindi ? "सुझाव आपकी बिक्री, उपलब्ध स्टॉक और आपूर्तिकर्ताओं के दर्ज मूल्यों पर आधारित हैं। योजना देखने या मंज़ूर करने से ऑर्डर नहीं होता।" : "Recommendations use your sales history, available stock and supplier quotes. Every plan is saved for review; generating or approving a plan does not place an order."}</p></div>
