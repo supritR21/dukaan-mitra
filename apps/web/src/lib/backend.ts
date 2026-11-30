@@ -4,7 +4,7 @@ export type Readiness = {
 };
 
 export async function getBackendReadiness(): Promise<Readiness> {
-  const baseUrl = process.env.BACKEND_INTERNAL_URL ?? "http://localhost:8000";
+  const baseUrl = process.env.BACKEND_INTERNAL_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
   try {
     const response = await fetch(`${baseUrl}/health/ready`, {
       cache: "no-store",

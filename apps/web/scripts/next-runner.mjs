@@ -9,6 +9,10 @@ if (mode !== "dev" && mode !== "build") {
   throw new Error("Expected dev or build mode");
 }
 
+if (mode === "build" && process.env.VERCEL && !process.env.NEXT_PUBLIC_API_URL) {
+  throw new Error("Set NEXT_PUBLIC_API_URL to the public HTTPS FastAPI URL before building on Vercel.");
+}
+
 if (mode === "dev") {
   const localEnv = resolve(process.cwd(), "../../.env");
   if (existsSync(localEnv)) {
