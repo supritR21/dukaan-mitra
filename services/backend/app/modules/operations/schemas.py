@@ -166,6 +166,15 @@ class HistoricalSalesImport(BaseModel):
 class CustomerInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     phone: str | None = Field(default=None, max_length=30)
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("aliases")
+    @classmethod
+    def clean_aliases(cls, values: list[str]) -> list[str]:
+        aliases = [value.strip() for value in values]
+        if any(not value or len(value) > 120 for value in aliases):
+            raise ValueError("Each alias must be 1 to 120 characters")
+        return aliases
 
 
 class CreditChargeInput(BaseModel):

@@ -30,6 +30,8 @@ from app.modules.catalog.models import InventoryBatch, Product, StockMovement
 from app.modules.finance.models import CreditTransaction, Expense
 from app.modules.finance.analytics_router import calculate_summary
 from app.modules.parties.models import Customer, Supplier, SupplierProduct
+from app.modules.parties.router import update_customer
+from app.modules.operations.schemas import CustomerInput
 from app.modules.purchases.models import Purchase, SupplierPayment
 from app.modules.sales.models import Payment, Sale, SaleItem
 from app.modules.shops.models import Shop, ShopMembership, ShopSettings
@@ -111,7 +113,7 @@ async def run_test():
 
         async def approve(graph, message, edits=None):
             preview, config, conversation_id, request_id = await start(graph, message)
-            assert preview.get("__interrupt__"), preview
+            assert preview.get("__interrupt__"), preview.get("response_payload", {}).get("text", preview)
             result = await graph.ainvoke(Command(resume={"decision": "approve", "edits": edits or []}), config)
             return result["response_payload"], preview, conversation_id, request_id
 
@@ -185,9 +187,9 @@ async def run_test():
         insufficient, _, _, _ = await start(graph, "I sold 10 kg rice for ₹600 in cash")
         assert insufficient["response_payload"]["status"] == "failed"
         unknown, _, _, _ = await start(graph, "I sold 1 kg quinoa for ₹80 in cash")
-        assert unknown["response_payload"]["status"] == "failed"
+        assert unknown["response_payload"]["status"] == "needs_input", unknown["response_payload"]["text"]
         ambiguous, _, _, _ = await start(graph, "I sold 1 kg sugar for ₹30 in cash")
-        assert ambiguous["response_payload"]["status"] == "failed"
+        assert ambiguous["response_payload"]["status"] == "needs_input"
         assert "ambiguous" in ambiguous["response_payload"]["text"]
         rejected, config, _, _ = await start(graph, "I sold 1 kg rice for ₹60 in cash")
         assert rejected.get("__interrupt__")
@@ -382,6 +384,213 @@ async def run_test():
         assert mixed["status"] == "completed"
         profit_card = next(card for card in mixed["cards"] if card["kind"] == "profit")
         assert Decimal(profit_card["data"]["net_operating_profit"]) == profit_before - Decimal("30")
+
+        # Search candidates are verified against PostgreSQL records, not treated as IDs.
+        async with factory() as session:
+            milk = Product(shop_id=shop_id, sku="MILK", name="Milk", unit="litre",
+                           purchase_price=Decimal("40"), selling_price=Decimal("60"),
+                           minimum_stock=Decimal("0"))
+            session.add(milk)
+            await session.flush()
+            milk_id = milk.id
+            session.add(InventoryBatch(shop_id=shop_id, product_id=milk_id,
+                                       original_quantity=Decimal("5"), remaining_quantity=Decimal("5"),
+                                       unit_cost=Decimal("40")))
+            await session.commit()
+        hindi_milk = build_graph(factory, FixedProvider([ExtractedIntent(kind="sale",
+            items=[{"name": "दूध", "search_variants": ["Milk"], "quantity": "1", "unit": "litre"}],
+            payment_method="cash")]), MemorySaver())
+        milk_sale, _, _, _ = await approve(hindi_milk, "एक लीटर दूध नकद बेचा")
+        assert milk_sale["status"] == "completed"
+        async with factory() as session:
+            assert await session.scalar(select(SaleItem.product_id).where(
+                SaleItem.sale_id == UUID(milk_sale["transaction_id"]))) == milk_id
+            assert await session.scalar(select(InventoryBatch.remaining_quantity).where(
+                InventoryBatch.product_id == milk_id)) == Decimal("4")
+        unverified_quick = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="sale", explicit_action=True,
+            items=[{"name": "दूध", "search_variants": ["Milk"], "quantity": "1", "unit": "litre"}],
+            payment_method="cash")]), MemorySaver())
+        needs_review, _, _, _ = await start(unverified_quick, "दूध का एक लीटर नकद बेचा")
+        assert needs_review.get("__interrupt__")
+
+        new_product = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="product_create", product_name="Basmati Rice", product_unit="kg",
+            purchase_price=Decimal("60"), selling_price=Decimal("80"),
+            items=[{"name": "Basmati Rice", "quantity": "50", "unit": "kg"}])]), MemorySaver())
+        created_product, _, _, _ = await approve(new_product, "Add 50 kg Basmati Rice at 60 cost and 80 sale")
+        assert created_product["status"] == "completed"
+        assert {"products", "inventory"}.issubset(created_product["affected_resources"])
+        product_id = UUID(created_product["affected_entities"][0]["id"])
+        async with factory() as session:
+            product = await session.get(Product, product_id)
+            assert product.name == "Basmati Rice" and product.purchase_price == Decimal("60")
+            assert await session.scalar(select(func.sum(InventoryBatch.remaining_quantity)).where(
+                InventoryBatch.product_id == product_id)) == Decimal("50")
+            assert await session.scalar(select(func.count(StockMovement.id)).where(
+                StockMovement.product_id == product_id, StockMovement.reason == "stock_receipt")) == 1
+        duplicate_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="product_create", product_name="Basmati Rice", product_unit="kg",
+            purchase_price=Decimal("60"), selling_price=Decimal("80"))]), MemorySaver())
+        duplicate, _, _, _ = await start(duplicate_graph, "Create Basmati Rice again")
+        assert duplicate["response_payload"]["status"] == "needs_input"
+        async with factory() as session:
+            assert await session.scalar(select(func.count(Product.id)).where(
+                Product.shop_id == shop_id, Product.name == "Basmati Rice")) == 1
+
+        new_customer_sale = build_graph(factory, FixedProvider([
+            ExtractedIntent(kind="customer_create", customer_name="Ramesh Kumar"),
+            ExtractedIntent(kind="sale", customer_name="रमेश कुमार",
+                            customer_variants=["Ramesh Kumar"], payment_method="credit",
+                            items=[{"name": "बासमती चावल", "search_variants": ["Basmati Rice"],
+                                    "quantity": "1", "unit": "kg"}]),
+        ]), MemorySaver())
+        credit_sale, preview, _, _ = await approve(new_customer_sale,
+            "Create Ramesh Kumar and give him 1 kg basmati rice on credit")
+        assert preview["execution_plan"][1]["deferred_customer"]
+        assert credit_sale["status"] == "completed"
+        assert {"customers", "credit", "sales"}.issubset(credit_sale["affected_resources"])
+        async with factory() as session:
+            customer = await session.scalar(select(Customer).where(Customer.shop_id == shop_id,
+                                                                   Customer.name == "Ramesh Kumar"))
+            assert customer is not None
+            sale = await session.scalar(select(Sale).where(Sale.id == UUID(
+                next(item["id"] for item in credit_sale["affected_entities"] if item["kind"] == "sale"))))
+            assert sale.customer_id == customer.id
+            assert await session.scalar(select(func.sum(CreditTransaction.amount_change)).where(
+                CreditTransaction.customer_id == customer.id)) == Decimal("80")
+            assert await session.scalar(select(func.sum(InventoryBatch.remaining_quantity)).where(
+                InventoryBatch.product_id == product_id)) == Decimal("49")
+
+        add_aliases = build_graph(factory, FixedProvider([
+            ExtractedIntent(kind="product_alias", product_name="Basmati Rice", alias_name="बासमती चावल"),
+            ExtractedIntent(kind="customer_alias", customer_name="Ramesh Kumar", alias_name="रमेश कुमार"),
+        ]), MemorySaver())
+        alias_result, _, _, _ = await approve(add_aliases, "Save these verified Hindi aliases")
+        assert alias_result["status"] == "completed"
+        async with factory() as session:
+            member = await session.scalar(select(ShopMembership).where(ShopMembership.shop_id == shop_id))
+            customer = await session.scalar(select(Customer).where(Customer.shop_id == shop_id,
+                                                                   Customer.name == "Ramesh Kumar"))
+            changed = await update_customer(shop_id, customer.id,
+                                            CustomerInput(name="Ramesh Kumar", phone="1234567890"),
+                                            member, session)
+            assert changed["aliases"] == ["रमेश कुमार"]
+        direct_hindi = build_graph(factory, FixedProvider([ExtractedIntent(kind="sale",
+            customer_name="रमेश कुमार", payment_method="credit",
+            items=[{"name": "बासमती चावल", "quantity": "1", "unit": "kg"}])]), MemorySaver())
+        second_credit, _, _, _ = await approve(direct_hindi, "रमेश कुमार ने बासमती चावल उधार लिया")
+        assert second_credit["status"] == "completed"
+        async with factory() as session:
+            assert await session.scalar(select(func.count(Customer.id)).where(
+                Customer.shop_id == shop_id, Customer.name == "Ramesh Kumar")) == 1
+            assert await session.scalar(select(func.sum(InventoryBatch.remaining_quantity)).where(
+                InventoryBatch.product_id == product_id)) == Decimal("48")
+
+        no_stock_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="product_create", product_name="Good Day", product_unit="packet",
+            purchase_price=Decimal("8"), selling_price=Decimal("12"))]), MemorySaver())
+        no_stock, _, _, _ = await approve(no_stock_graph, "Create new product Good Day")
+        assert no_stock["status"] == "completed"
+        good_day_id = UUID(no_stock["affected_entities"][0]["id"])
+        async with factory() as session:
+            assert await session.get(Product, good_day_id) is not None
+            assert await session.scalar(select(func.count(InventoryBatch.id)).where(
+                InventoryBatch.product_id == good_day_id)) == 0
+
+        purchased_new = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="product_create", product_name="New Tea", product_unit="packet",
+            purchase_price=Decimal("25"), selling_price=Decimal("35"),
+            supplier_name="Bharat Wholesale", receive_inventory=True,
+            items=[{"name": "New Tea", "quantity": "30", "unit": "packet"}])]), MemorySaver())
+        tea, _, _, _ = await approve(purchased_new, "Received 30 packets of a new tea")
+        assert tea["status"] == "completed"
+        tea_id = UUID(tea["affected_entities"][0]["id"])
+        async with factory() as session:
+            assert await session.scalar(select(func.sum(InventoryBatch.remaining_quantity)).where(
+                InventoryBatch.product_id == tea_id)) == Decimal("30")
+            purchase = await session.scalar(select(Purchase).where(Purchase.shop_id == shop_id,
+                                                                  Purchase.total_amount == Decimal("750")))
+            assert purchase is not None and purchase.status == "received"
+            assert await session.scalar(select(func.count(StockMovement.id)).where(
+                StockMovement.product_id == tea_id, StockMovement.reason == "purchase_receipt")) == 1
+
+        class FollowupProvider:
+            def __init__(self):
+                self.calls = 0
+
+            async def extract(self, _text, history, _products):
+                self.calls += 1
+                if self.calls == 1:
+                    return IntentBatch(language="hi", intents=[ExtractedIntent(
+                        kind="product_create", product_name="मसाला चाय")])
+                assert any(entry["content"] == "मेरी दुकान में मसाला चाय जोड़ो" for entry in history)
+                return IntentBatch(language="hi", intents=[ExtractedIntent(
+                    kind="product_create", product_name="मसाला चाय", product_unit="packet",
+                    purchase_price=Decimal("20"), selling_price=Decimal("30"),
+                    items=[{"name": "मसाला चाय", "quantity": "10", "unit": "packet"}])])
+
+        followup_provider = FollowupProvider()
+        followup_graph = build_graph(factory, followup_provider, MemorySaver())
+        followup_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+            assistant_graph=followup_graph, redis=SimpleNamespace(incr=AsyncMock()))))
+        followup_conversation = uuid4()
+        async with factory() as session:
+            session.add(AssistantConversation(id=followup_conversation, shop_id=shop_id,
+                                              user_id=user_id, title="Test"))
+            await session.commit()
+        async with factory() as session:
+            first_turn = await run_message(followup_request, session, shop_id, user_id,
+                                           followup_conversation, AssistantMessageInput(
+                                               request_id=uuid4(), text="मेरी दुकान में मसाला चाय जोड़ो"))
+        assert first_turn["status"] == "needs_input" and followup_provider.calls == 1
+        async with factory() as session:
+            second_turn = await run_message(followup_request, session, shop_id, user_id,
+                                            followup_conversation, AssistantMessageInput(
+                                                request_id=uuid4(), text="10 पैकेट, 20 में खरीदा और 30 में बेचना है"))
+        assert second_turn["status"] == "pending_confirmation"
+        async with factory() as session:
+            member = await session.scalar(select(ShopMembership).where(ShopMembership.shop_id == shop_id))
+            finished = await resume_request(followup_request, shop_id, followup_conversation,
+                                            UUID(second_turn["request_id"]), ResumeInput(decision="approve"),
+                                            user_id, member, session)
+        assert finished["status"] == "completed"
+        async with factory() as session:
+            masala = await session.scalar(select(Product).where(Product.shop_id == shop_id,
+                                                                Product.name == "मसाला चाय"))
+            assert masala is not None
+            assert await session.scalar(select(func.sum(InventoryBatch.remaining_quantity)).where(
+                InventoryBatch.product_id == masala.id)) == Decimal("10")
+
+        existing_stock_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="product_create", product_name="बासमती चावल",
+            product_variants=["Basmati Rice"], product_unit="kg",
+            purchase_price=Decimal("60"), selling_price=Decimal("80"),
+            items=[{"name": "बासमती चावल", "quantity": "2", "unit": "kg"}])]), MemorySaver())
+        restocked, _, _, _ = await approve(existing_stock_graph, "Add 2 kg of basmati rice")
+        assert restocked["status"] == "completed"
+        assert restocked["affected_entities"][0]["kind"] == "stock_receipt"
+        async with factory() as session:
+            assert await session.scalar(select(func.count(Product.id)).where(
+                Product.shop_id == shop_id, Product.name == "Basmati Rice")) == 1
+            assert await session.scalar(select(func.sum(InventoryBatch.remaining_quantity)).where(
+                InventoryBatch.product_id == product_id)) == Decimal("50")
+
+        customer_only_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="customer_create", customer_name="Suresh Yadav")]), MemorySaver())
+        customer_only, _, _, _ = await approve(customer_only_graph, "सुरेश यादव नाम का नया ग्राहक जोड़ो")
+        assert customer_only["status"] == "completed"
+        suresh_id = UUID(customer_only["affected_entities"][0]["id"])
+        async with factory() as session:
+            assert (await session.get(Customer, suresh_id)).phone is None
+            session.add(Customer(shop_id=shop_id, name="Suresh Sharma"))
+            await session.commit()
+        ambiguous_customer_graph = build_graph(factory, FixedProvider([ExtractedIntent(
+            kind="credit_balance", customer_name="Suresh")]), MemorySaver())
+        uncertain, _, _, _ = await start(ambiguous_customer_graph, "Suresh ka udhaar kitna hai?")
+        assert uncertain["response_payload"]["status"] == "needs_input"
+        assert "Suresh Yadav" in uncertain["response_payload"]["text"]
+        assert "Suresh Sharma" in uncertain["response_payload"]["text"]
 
     finally:
         if engine is not None:

@@ -14,6 +14,7 @@ from app.modules.assistant.providers import IntentProvider
 from app.modules.assistant.schemas import ExtractedIntent, StepEdit
 from app.modules.assistant.tools import DOMAIN, NeedsClarification, apply_edit, execute_step, prepare_intent
 from app.modules.catalog.models import Product
+from app.modules.entities.resolver import ResolutionError, normalize_name
 from app.modules.shops.models import ShopSettings
 from app.modules.shops.repository import get_membership
 
@@ -138,6 +139,10 @@ def summarize(state: AssistantState) -> dict:
         "expense_reverse": ["expenses", "analytics"],
         "supplier_payment": ["purchases", "analytics"],
         "purchase_create": ["purchases"],
+        "product_create": ["products", "inventory", "analytics"],
+        "product_alias": ["products"], "product_update": ["products", "inventory", "analytics"],
+        "customer_create": ["customers", "credit"],
+        "customer_alias": ["customers", "credit"], "customer_update": ["customers", "credit"],
     }
     writes = [result for result in results if result.get("write")] if final_status == "completed" else []
     resources = sorted({resource for result in writes
@@ -148,9 +153,17 @@ def summarize(state: AssistantState) -> dict:
     if any(result["kind"] == "purchase_create" and result["data"].get("status") == "received"
            for result in writes):
         resources.extend(["inventory", "analytics"])
+    if any(result["kind"] == "product_create" and result["data"].get("purchase") for result in writes):
+        resources.append("purchases")
     resources = sorted(set(resources))
     entities = [{"kind": result["kind"], "id": result["data"].get("id")}
                 for result in writes if isinstance(result.get("data"), dict)]
+    entities.extend({"kind": "purchase_create", "id": result["data"]["purchase"]["id"]}
+                    for result in writes if result["kind"] == "product_create" and
+                    result["data"].get("purchase"))
+    transaction = next((entity["id"] for entity in entities if entity["kind"] in {
+        "sale", "sale_reverse", "credit_charge", "credit_repayment", "expense", "expense_reverse",
+        "supplier_payment", "purchase_create"}), None)
     return {"status": final_status,
             "text": text, "cards": [{"kind": step["kind"], "label": step["label"], "data": step.get("data", {})}
                                       for step in plan if not step["write"]] + [
@@ -158,8 +171,7 @@ def summarize(state: AssistantState) -> dict:
                 for result in writes],
             "results": results, "language": language,
             "request_id": state.get("request_id"),
-            "transaction_id": entities[0]["id"] if len(entities) == 1 and
-            entities[0]["kind"] in {"sale", "sale_reverse", "credit_charge", "credit_repayment", "expense", "expense_reverse", "supplier_payment", "purchase_create"} else None,
+            "transaction_id": transaction,
             "affected_resources": resources, "affected_entities": entities}
 
 
@@ -200,13 +212,20 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
             if member is None:
                 raise HTTPException(status_code=404, detail="Shop not found")
             try:
+                planned_customers = {normalize_name(value)
+                                     for previous in state["execution_plan"]
+                                     if previous["kind"] == "customer_create"
+                                     for value in [previous["intent"].get("customer_name") or "",
+                                                   *previous["intent"].get("customer_variants", [])]}
                 step = await prepare_intent(session, UUID(state["shop_id"]), member, intent,
-                                            projected_credit=projected_credit if intent.kind == "credit_repayment" else Decimal("0"))
+                                            projected_credit=projected_credit if intent.kind == "credit_repayment" else Decimal("0"),
+                                            planned_customers=planned_customers)
             except (ValueError, HTTPException) as exc:
                 message = exc.detail if isinstance(exc, HTTPException) else str(exc)
                 return {"cursor": state["cursor"] + 1,
                         "validation_errors": [*state["validation_errors"], message],
-                        "clarification_needed": state.get("clarification_needed", False) or isinstance(exc, NeedsClarification)}
+                        "clarification_needed": state.get("clarification_needed", False) or
+                        isinstance(exc, (NeedsClarification, ResolutionError))}
         return {"cursor": state["cursor"] + 1,
                 "execution_plan": [*state["execution_plan"], step],
                 "tool_results": state["tool_results"] if step["write"] else [*state["tool_results"],
@@ -224,7 +243,8 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
             return {"quick_action": False}
         intent = ExtractedIntent.model_validate(state["intents"][0])
         step = state["execution_plan"][0]
-        if not intent.explicit_action or step["kind"] not in {"sale", "stock_receipt", "expense", "credit_repayment"}:
+        if (not intent.explicit_action or step.get("unverified_resolution") or
+                step["kind"] not in {"sale", "stock_receipt", "expense", "credit_repayment"}):
             return {"quick_action": False}
         data = step["data"]
         if step["kind"] == "stock_receipt":
@@ -267,12 +287,13 @@ def build_graph(session_factory: async_sessionmaker[AsyncSession], provider: Int
                 try:
                     # Recheck the exact proposal even when the user edited one
                     # field; an unrelated price or product change needs a new preview.
-                    fresh = await prepare_intent(
-                        session, UUID(state["shop_id"]), member,
-                        ExtractedIntent.model_validate(original["intent"]),
-                    )
-                    if fresh["data"] != original["data"]:
-                        raise ValueError("Business data changed after preview. Please submit the command again.")
+                    if not original.get("deferred_customer"):
+                        fresh = await prepare_intent(
+                            session, UUID(state["shop_id"]), member,
+                            ExtractedIntent.model_validate(original["intent"]),
+                        )
+                        if fresh["data"] != original["data"]:
+                            raise ValueError("Business data changed after preview. Please submit the command again.")
                     intent = apply_edit(ExtractedIntent.model_validate(original["intent"]), edits.get(index))
                     current = await prepare_intent(session, UUID(state["shop_id"]), member, intent)
                     result = await execute_step(session, UUID(state["shop_id"]), member,

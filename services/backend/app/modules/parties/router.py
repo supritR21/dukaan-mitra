@@ -1,12 +1,13 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session, get_shop_membership
 from app.modules.catalog.router import require_product
+from app.modules.entities.resolver import assert_unique_name
 from app.modules.operations.idempotency import json_value
 from app.modules.operations.schemas import CustomerInput, SupplierInput, SupplierQuoteInput
 from app.modules.parties.models import Customer, Supplier, SupplierProduct
@@ -34,7 +35,30 @@ def supplier_payload(row: Supplier) -> dict:
 
 
 def customer_payload(row: Customer) -> dict:
-    return json_value({"id": row.id, "name": row.name, "phone": row.phone})
+    return json_value({"id": row.id, "name": row.name, "phone": row.phone, "aliases": row.aliases})
+
+
+async def save_customer(session: AsyncSession, shop_id: UUID, data: CustomerInput,
+                        customer: Customer | None = None) -> dict:
+    try:
+        await assert_unique_name(session, Customer, shop_id, data.name, data.aliases,
+                                 customer.id if customer else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if customer is None:
+        customer = Customer(shop_id=shop_id)
+        session.add(customer)
+    customer.name = data.name.strip()
+    customer.phone = data.phone
+    customer.aliases = data.aliases
+    try:
+        await session.flush()
+        if not session.info.get("defer_commit"):
+            await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Customer already exists") from exc
+    return customer_payload(customer)
 
 
 def quote_payload(row: SupplierProduct) -> dict:
@@ -152,12 +176,16 @@ async def compare_supplier_prices(
 @router.get("/customers")
 async def list_customers(
     shop_id: UUID,
+    q: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     _member: ShopMembership = Depends(get_shop_membership),
     session: AsyncSession = Depends(get_session),
 ):
-    rows = (await session.scalars(select(Customer).where(Customer.shop_id == shop_id).order_by(Customer.name, Customer.id).limit(limit).offset(offset))).all()
+    query = select(Customer).where(Customer.shop_id == shop_id)
+    if q:
+        query = query.where(Customer.name.ilike(f"%{q}%") | cast(Customer.aliases, String).ilike(f"%{q}%"))
+    rows = (await session.scalars(query.order_by(Customer.name, Customer.id).limit(limit).offset(offset))).all()
     return [customer_payload(row) for row in rows]
 
 
@@ -168,10 +196,7 @@ async def create_customer(
     _member: ShopMembership = Depends(get_shop_membership),
     session: AsyncSession = Depends(get_session),
 ):
-    customer = Customer(shop_id=shop_id, name=data.name.strip(), phone=data.phone)
-    session.add(customer)
-    await session.commit()
-    return customer_payload(customer)
+    return await save_customer(session, shop_id, data)
 
 
 @router.patch("/customers/{customer_id}")
@@ -183,6 +208,6 @@ async def update_customer(
     session: AsyncSession = Depends(get_session),
 ):
     customer = await require_customer(session, shop_id, customer_id)
-    customer.name, customer.phone = data.name.strip(), data.phone
-    await session.commit()
-    return customer_payload(customer)
+    if "aliases" not in data.model_fields_set:
+        data = data.model_copy(update={"aliases": list(customer.aliases or [])})
+    return await save_customer(session, shop_id, data, customer)

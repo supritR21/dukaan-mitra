@@ -21,6 +21,8 @@ const suggestions = [
   "Which product made the most profit this month?",
   "What is running low in stock?",
   "I sold 2 kg rice for ₹120",
+  "Add a new product called Basmati Rice",
+  "Add a new customer named Ramesh Kumar",
   "मैंने आज कितनी बिक्री की?",
 ];
 const hindiSuggestions = [
@@ -43,6 +45,8 @@ function CardView({ card, hindi, shopId }: { card: Card; hindi: boolean; shopId:
     <p className="font-bold text-[#065f46]">{card.label}</p>
     {saleItems && <div className="mt-2 space-y-1"><p>{saleItems.map(item => `${item.product_name} ${item.quantity} ${item.unit}`).join(" · ")}</p><p>{hindi ? "कुल बिक्री" : "Total sale"}: ₹{String(data.total_amount)}{payments?.length ? ` · ${payments.map(payment => `${payment.method.toUpperCase()} ₹${payment.amount}`).join(", ")}` : ""}</p>{data.gross_profit !== undefined && <p>{hindi ? "सकल लाभ" : "Gross profit"}: ₹{String(data.gross_profit)}</p>}</div>}
     {card.kind === "purchase_create" && <p className="mt-2">{hindi ? "कुल खरीद" : "Purchase total"}: ₹{String(data.total_amount)} · {String(data.status)}</p>}
+    {card.kind === "product_create" && <p className="mt-2">{hindi ? "नया सामान" : "New product"}: {String(data.name)} · {String(data.quantity ?? 0)} {String(data.unit)} · {hindi ? "आईडी" : "ID"}: {String(data.id)}</p>}
+    {card.kind === "customer_create" && <p className="mt-2">{hindi ? "नया ग्राहक" : "New customer"}: {String(data.name)} · {hindi ? "आईडी" : "ID"}: {String(data.id)}</p>}
     {(card.kind === "sale" || card.kind === "expense") && <Link href={`/shops/${shopId}/operations/${card.kind === "sale" ? "sales" : "expenses"}`} className="mt-2 inline-block font-semibold text-teal-800 underline">{hindi ? "सुधार या रद्द करने के विकल्प देखें" : "Review or reverse this record"}</Link>}
     {data.revenue !== undefined && <div className="mt-2 flex flex-wrap gap-3 text-slate-700"><span>{hindi ? "बिक्री" : "Sales"}: ₹{String(data.revenue)}</span><span>{hindi ? "सकल मुनाफ़ा" : "Gross profit"}: ₹{String(data.gross_profit)}</span><span>{hindi ? "लेनदेन" : "Transactions"}: {String(data.sales_count)}</span></div>}
     {data.outstanding !== undefined && <p className="mt-2">{String(data.customer_name)}: ₹{String(data.outstanding)}</p>}

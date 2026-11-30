@@ -10,12 +10,14 @@ IntentKind = Literal[
     "sale", "sale_reverse", "stock_receipt", "stock_adjustment", "credit_charge", "credit_repayment", "expense", "expense_reverse",
     "supplier_payment", "purchase_create", "sales_summary", "profit", "top_product", "inventory", "low_stock",
     "expiring", "credit_balance", "supplier_prices", "purchase_spending", "forecast", "purchase_plan", "clarify",
+    "product_create", "customer_create", "product_alias", "customer_alias", "product_update", "customer_update",
 ]
 
 
 class ProductMention(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str
+    search_variants: list[str] = Field(default_factory=list, max_length=8)
     quantity: Decimal | None = None
     unit: str | None = None
     unit_cost: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
@@ -27,8 +29,16 @@ class ExtractedIntent(BaseModel):
     explicit_action: bool = False
     items: list[ProductMention] = Field(default_factory=list)
     product_name: str | None = None
+    product_variants: list[str] = Field(default_factory=list, max_length=8)
     customer_name: str | None = None
+    customer_variants: list[str] = Field(default_factory=list, max_length=8)
     supplier_name: str | None = None
+    alias_name: str | None = None
+    sku: str | None = None
+    product_unit: str | None = None
+    purchase_price: Decimal | None = None
+    selling_price: Decimal | None = None
+    customer_phone: str | None = None
     receive_inventory: bool = False
     record_id: UUID | None = None
     amount: Decimal | None = None

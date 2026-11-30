@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session, get_shop_membership
-from app.modules.catalog.aliases import normalize_name
+from app.modules.entities.resolver import assert_unique_name
 from app.modules.catalog.models import Category, InventoryBatch, Product
 from app.modules.operations.idempotency import json_value
 from app.modules.operations.schemas import CategoryInput, ProductInput, ProductUpdate
@@ -44,16 +44,30 @@ async def require_product(session: AsyncSession, shop_id: UUID, product_id: UUID
 
 async def validate_product_names(session: AsyncSession, shop_id: UUID, name: str,
                                  aliases: list[str], exclude_id: UUID | None = None) -> None:
-    proposed = [normalize_name(value) for value in [name, *aliases]]
-    if any(not value for value in proposed) or len(proposed) != len(set(proposed)):
-        raise HTTPException(status_code=422, detail="Product name and aliases must be distinct")
-    products = (await session.scalars(select(Product).where(Product.shop_id == shop_id))).all()
-    for product in products:
-        if product.id == exclude_id:
-            continue
-        existing = {normalize_name(value) for value in [product.name, *(product.aliases or [])]}
-        if existing.intersection(proposed):
-            raise HTTPException(status_code=409, detail=f"Name or alias already belongs to {product.name}")
+    try:
+        await assert_unique_name(session, Product, shop_id, name, aliases, exclude_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+async def save_product(session: AsyncSession, shop_id: UUID, data: ProductInput,
+                       product: Product | None = None) -> dict:
+    await require_category(session, shop_id, data.category_id)
+    await validate_product_names(session, shop_id, data.name, data.aliases,
+                                 product.id if product else None)
+    if product is None:
+        product = Product(shop_id=shop_id)
+        session.add(product)
+    for key, value in data.model_dump().items():
+        setattr(product, key, value)
+    try:
+        await session.flush()
+        if not session.info.get("defer_commit"):
+            await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Product SKU already exists") from exc
+    return await product_with_stock(session, product)
 
 
 async def product_with_stock(session: AsyncSession, product: Product) -> dict:
@@ -155,16 +169,7 @@ async def create_product(
     _member: ShopMembership = Depends(get_shop_membership),
     session: AsyncSession = Depends(get_session),
 ):
-    await require_category(session, shop_id, data.category_id)
-    await validate_product_names(session, shop_id, data.name, data.aliases)
-    product = Product(shop_id=shop_id, **data.model_dump())
-    session.add(product)
-    try:
-        await session.commit()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise HTTPException(status_code=409, detail="Product SKU already exists") from exc
-    return await product_with_stock(session, product)
+    return await save_product(session, shop_id, data)
 
 
 @router.get("/products/{product_id}")
@@ -187,18 +192,9 @@ async def update_product(
 ):
     product = await require_product(session, shop_id, product_id)
     values = data.model_dump(exclude_unset=True)
-    if "category_id" in values:
-        await require_category(session, shop_id, values["category_id"])
-    await validate_product_names(session, shop_id, values.get("name") or product.name,
-                                 values.get("aliases") if values.get("aliases") is not None else product.aliases,
-                                 product.id)
     for key, value in values.items():
         if value is None and key != "category_id":
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")
-        setattr(product, key, value.strip() if isinstance(value, str) else value)
-    try:
-        await session.commit()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise HTTPException(status_code=409, detail="Product SKU already exists") from exc
-    return await product_with_stock(session, product)
+    product.active = values.pop("active", product.active)
+    current = {key: getattr(product, key) for key in ProductInput.model_fields}
+    return await save_product(session, shop_id, ProductInput.model_validate({**current, **values}), product)

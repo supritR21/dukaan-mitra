@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from difflib import SequenceMatcher
+from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -13,6 +13,8 @@ from app.modules.assistant.schemas import ExtractedIntent, StepEdit
 from app.modules.catalog.inventory_router import adjust_stock, inventory_alerts, inventory_summary, receive_stock
 from app.modules.catalog.aliases import normalize_name
 from app.modules.catalog.models import InventoryBatch, Product
+from app.modules.catalog.router import save_product
+from app.modules.entities.resolver import ResolutionError, assert_unique_name, resolve_row
 from app.modules.finance.analytics_router import calculate_summary
 from app.modules.forecasting.service import generate_forecasts
 from app.modules.finance.router import (
@@ -22,13 +24,14 @@ from app.modules.finance.router import (
 from app.modules.finance.models import Expense
 from app.modules.operations.idempotency import json_value
 from app.modules.operations.schemas import (
-    CreditChargeInput, CreditRepaymentInput, ExpenseInput, PurchaseInput, SaleInput, StockAdjustmentInput,
-    StockReceiptInput,
+    CreditChargeInput, CreditRepaymentInput, CustomerInput, ExpenseInput, ProductInput, PurchaseInput, SaleInput,
+    StockAdjustmentInput, StockReceiptInput,
     SupplierPaymentInput,
 )
 from app.modules.optimization.schemas import PlanInput
 from app.modules.optimization.service import create_plan
 from app.modules.parties.models import Customer, Supplier, SupplierProduct
+from app.modules.parties.router import save_customer
 from app.modules.purchases.models import Purchase, SupplierPayment
 from app.modules.purchases.router import create_purchase, pay_supplier, receive_purchase
 from app.modules.sales.models import Sale
@@ -40,7 +43,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 class NeedsClarification(ValueError):
     """A required transaction detail is missing."""
-WRITE_KINDS = {"sale", "sale_reverse", "stock_receipt", "stock_adjustment", "credit_charge", "credit_repayment", "expense", "expense_reverse", "supplier_payment", "purchase_create"}
+WRITE_KINDS = {"sale", "sale_reverse", "stock_receipt", "stock_adjustment", "credit_charge", "credit_repayment", "expense", "expense_reverse", "supplier_payment", "purchase_create", "product_create", "customer_create", "product_alias", "customer_alias", "product_update", "customer_update"}
 DOMAIN = {
     "sale": "sales", "sale_reverse": "sales", "sales_summary": "sales", "stock_receipt": "inventory",
     "stock_adjustment": "inventory", "inventory": "inventory",
@@ -49,6 +52,8 @@ DOMAIN = {
     "supplier_payment": "supplier", "purchase_create": "supplier", "supplier_prices": "supplier",
     "profit": "analytics", "top_product": "analytics", "purchase_spending": "analytics", "forecast": "forecast",
     "purchase_plan": "optimization", "clarify": "analytics",
+    "product_create": "inventory", "product_alias": "inventory", "product_update": "inventory",
+    "customer_create": "credit", "customer_alias": "credit", "customer_update": "credit",
 }
 
 
@@ -56,40 +61,17 @@ def display_amount(value: Decimal | str) -> str:
     return f"₹{Decimal(value):,.2f}"
 
 
-async def unique_row(session: AsyncSession, model, shop_id: UUID, name: str | None, label: str):
+async def unique_row(session: AsyncSession, model, shop_id: UUID, name: str | None, label: str,
+                     variants: list[str] | None = None):
     if not name:
         raise NeedsClarification(f"Please provide the {label} name.")
-    needle = normalize_name(name)
-    rows = (await session.scalars(select(model).where(model.shop_id == shop_id))).all()
-    exact = [row for row in rows if needle in {normalize_name(value) for value in
-             [row.name, *(getattr(row, "aliases", None) or [])]}]
-    if len(exact) == 1:
-        return exact[0]
-    if len(exact) > 1:
-        options = ", ".join(row.name for row in exact[:5])
-        raise ValueError(f"'{name}' matches multiple {label}s: {options}. Which one did you mean?")
-    containing = [row for row in rows if any(
-        needle in normalize_name(value).split() for value in
-        [row.name, *(getattr(row, "aliases", None) or [])]
-    )]
-    if len(containing) == 1:
-        return containing[0]
-    if len(containing) > 1:
-        options = ", ".join(row.name for row in containing[:5])
-        raise ValueError(f"{label.capitalize()} '{name}' is ambiguous: {options}. Which one did you mean?")
-    scored = []
-    for row in rows:
-        names = [row.name, *(getattr(row, "aliases", None) or [])]
-        score = max(SequenceMatcher(None, needle, normalize_name(value)).ratio() for value in names)
-        if score >= 0.82:
-            scored.append((score, row))
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    if scored and (len(scored) == 1 or scored[0][0] - scored[1][0] >= 0.12):
-        return scored[0][1]
-    if scored:
-        options = ", ".join(row.name for _, row in scored[:5])
-        raise ValueError(f"'{name}' could mean {options}. Which product did you mean?")
-    raise ValueError(f"{label.capitalize()} '{name}' was not found in this shop. Check the name or add an alias.")
+    return await resolve_row(session, model, shop_id, name, variants)
+
+
+def verified_name(row, spoken: str | None) -> bool:
+    needle = normalize_name(spoken or "")
+    return bool(needle and needle in {normalize_name(value) for value in
+                                     [row.name, *(getattr(row, "aliases", None) or [])]})
 
 
 UNIT_FACTORS = {
@@ -125,11 +107,122 @@ def check_unit(spoken: str | None, actual: str) -> None:
     convert_quantity(Decimal("1"), spoken, actual)
 
 
+def canonical_unit(spoken: str) -> str:
+    unit = UNIT_FACTORS.get(spoken.casefold())
+    if unit is None:
+        raise NeedsClarification(f"What unit should be used for this product? '{spoken}' is not supported.")
+    family, factor = unit
+    return {("mass", Decimal("1000")): "kg", ("mass", Decimal("1")): "g",
+            ("volume", Decimal("1000")): "litre", ("volume", Decimal("1")): "ml",
+            ("piece", Decimal("1")): "piece", ("piece", Decimal("12")): "piece",
+            ("packet", Decimal("1")): "packet"}[(family, factor)]
+
+
 async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembership,
-                         intent: ExtractedIntent, projected_credit: Decimal = Decimal("0")) -> dict:
+                         intent: ExtractedIntent, projected_credit: Decimal = Decimal("0"),
+                         planned_customers: set[str] | None = None) -> dict:
     kind = intent.kind
     base = {"kind": kind, "domain": DOMAIN[kind], "write": kind in WRITE_KINDS,
             "intent": intent.model_dump(mode="json")}
+    if kind == "product_create":
+        name = intent.product_name or (intent.items[0].name if intent.items else None)
+        if not name:
+            raise NeedsClarification("What is the new product's name?")
+        existing = await resolve_row(session, Product, shop_id, name, intent.product_variants,
+                                     allow_missing=True)
+        if existing:
+            if intent.items and intent.items[0].quantity is not None:
+                mention = intent.items[0].model_copy(update={
+                    "name": existing.name, "search_variants": [],
+                    "unit_cost": intent.purchase_price if intent.purchase_price is not None
+                    else intent.items[0].unit_cost})
+                if intent.receive_inventory and not intent.supplier_name:
+                    raise NeedsClarification(f"{existing.name} already exists. Which supplier did this stock come from?")
+                return await prepare_intent(session, shop_id, member, ExtractedIntent(
+                    kind="purchase_create" if intent.supplier_name else "stock_receipt",
+                    items=[mention], supplier_name=intent.supplier_name,
+                    receive_inventory=intent.receive_inventory, explicit_action=intent.explicit_action))
+            raise NeedsClarification(f"{existing.name} already exists. How much stock should I add?")
+        if len(intent.items) > 1:
+            raise NeedsClarification("Create one new product at a time, then add its stock.")
+        mention = intent.items[0] if intent.items else None
+        spoken_unit = intent.product_unit or (mention.unit if mention else None)
+        if not spoken_unit:
+            raise NeedsClarification(f"What unit should {name} use (kg, litre, packet, or piece)?")
+        unit = canonical_unit(spoken_unit)
+        cost = intent.purchase_price if intent.purchase_price is not None else (mention.unit_cost if mention else None)
+        if cost is None or intent.selling_price is None:
+            raise NeedsClarification(f"What are the purchase and selling prices per {unit} for {name}?")
+        sku = intent.sku or "AI-" + sha256(f"{shop_id}:{normalize_name(name)}".encode()).hexdigest()[:12].upper()
+        product_data = ProductInput(sku=sku, name=name, unit=unit,
+                                    purchase_price=cost, selling_price=intent.selling_price)
+        quantity = None
+        if mention and mention.quantity is not None:
+            quantity = convert_quantity(mention.quantity, mention.unit, unit)
+        if intent.receive_inventory and not intent.supplier_name:
+            raise NeedsClarification(f"Which supplier did you purchase {name} from?")
+        supplier_id = None
+        if intent.supplier_name:
+            supplier = await unique_row(session, Supplier, shop_id, intent.supplier_name, "supplier")
+            supplier_id = str(supplier.id)
+        if supplier_id and quantity is None:
+            raise NeedsClarification(f"How many {unit} of {name} did you order?")
+        label = f"Create {name} at {display_amount(cost)} cost and {display_amount(intent.selling_price)} selling price per {unit}"
+        if quantity is not None:
+            label += f"; {'receive' if intent.receive_inventory or not supplier_id else 'order'} {quantity} {unit}"
+        return {**base, "label": label, "data": product_data.model_dump(mode="json"),
+                "initial_quantity": str(quantity) if quantity is not None else None,
+                "supplier_id": supplier_id, "receive_inventory": intent.receive_inventory}
+    if kind == "customer_create":
+        if not intent.customer_name:
+            raise NeedsClarification("What is the new customer's name?")
+        existing = await resolve_row(session, Customer, shop_id, intent.customer_name,
+                                     intent.customer_variants, allow_missing=True)
+        if existing:
+            raise NeedsClarification(f"{existing.name} already exists. I can use that customer record.")
+        data = CustomerInput(name=intent.customer_name, phone=intent.customer_phone)
+        return {**base, "label": f"Create customer {data.name}", "data": data.model_dump(mode="json")}
+    if kind in {"product_alias", "product_update"}:
+        product = await unique_row(session, Product, shop_id, intent.product_name, "product",
+                                   intent.product_variants)
+        aliases = list(product.aliases or [])
+        if kind == "product_alias":
+            if not intent.alias_name:
+                raise NeedsClarification(f"What alternate name should refer to {product.name}?")
+            aliases.append(intent.alias_name.strip())
+        elif intent.purchase_price is None and intent.selling_price is None and intent.product_unit is None:
+            raise NeedsClarification("Which product price or unit should I change?")
+        if intent.product_unit and canonical_unit(intent.product_unit) != product.unit and await session.scalar(
+            select(InventoryBatch.id).where(InventoryBatch.shop_id == shop_id,
+                                            InventoryBatch.product_id == product.id).limit(1)
+        ):
+            raise ValueError("Change existing stock before changing this product's unit.")
+        await assert_unique_name(session, Product, shop_id, product.name, aliases, product.id)
+        data = ProductInput(sku=product.sku, name=product.name, aliases=aliases,
+                            category_id=product.category_id,
+                            unit=canonical_unit(intent.product_unit) if intent.product_unit else product.unit,
+                            purchase_price=intent.purchase_price if intent.purchase_price is not None else product.purchase_price,
+                            selling_price=intent.selling_price if intent.selling_price is not None else product.selling_price,
+                            minimum_stock=product.minimum_stock)
+        return {**base, "label": f"Update {product.name}" +
+                (f" with alias {intent.alias_name}" if kind == "product_alias" else ""),
+                "data": data.model_dump(mode="json"), "product_id": str(product.id)}
+    if kind in {"customer_alias", "customer_update"}:
+        customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer",
+                                    intent.customer_variants)
+        aliases = list(customer.aliases or [])
+        if kind == "customer_alias":
+            if not intent.alias_name:
+                raise NeedsClarification(f"What alternate name should refer to {customer.name}?")
+            aliases.append(intent.alias_name.strip())
+        elif intent.customer_phone is None:
+            raise NeedsClarification("What phone number should I save for this customer?")
+        await assert_unique_name(session, Customer, shop_id, customer.name, aliases, customer.id)
+        data = CustomerInput(name=customer.name, aliases=aliases,
+                             phone=intent.customer_phone if intent.customer_phone is not None else customer.phone)
+        return {**base, "label": f"Update {customer.name}" +
+                (f" with alias {intent.alias_name}" if kind == "customer_alias" else ""),
+                "data": data.model_dump(mode="json"), "customer_id": str(customer.id)}
     if kind == "clarify":
         return {**base, "label": intent.question or "Please provide more detail.", "data": {}}
     if kind == "sale_reverse":
@@ -154,7 +247,7 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
     if kind == "forecast":
         product_ids = None
         if intent.product_name:
-            product = await unique_row(session, Product, shop_id, intent.product_name, "product")
+            product = await unique_row(session, Product, shop_id, intent.product_name, "product", intent.product_variants)
             product_ids = [product.id]
         result = await generate_forecasts(session, shop_id, intent.horizon_days or 7, product_ids)
         return {**base, "label": "Demand forecast", "data": result}
@@ -163,7 +256,7 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
             raise ValueError("Please provide a positive purchasing budget.")
         product_ids = []
         for mention in intent.items:
-            product = await unique_row(session, Product, shop_id, mention.name, "product")
+            product = await unique_row(session, Product, shop_id, mention.name, "product", mention.search_variants)
             product_ids.append(product.id)
         if len(set(product_ids)) != len(product_ids):
             raise ValueError("Mention each product only once.")
@@ -176,8 +269,10 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
             raise NeedsClarification("Which product was sold, and how many units?")
         lines = []
         subtotal = Decimal("0")
+        verified_entities = True
         for mention in intent.items:
-            product = await unique_row(session, Product, shop_id, mention.name, "product")
+            product = await unique_row(session, Product, shop_id, mention.name, "product", mention.search_variants)
+            verified_entities = verified_entities and verified_name(product, mention.name)
             if mention.quantity is None:
                 raise NeedsClarification(f"How many {product.name} were sold?")
             if not product.active or mention.quantity <= 0:
@@ -213,8 +308,18 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
         method = intent.payment_method
         customer_id = None
         if method == "credit":
-            customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer")
-            customer_id = str(customer.id)
+            try:
+                customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer",
+                                            intent.customer_variants)
+                customer_id = str(customer.id)
+                verified_entities = verified_entities and verified_name(customer, intent.customer_name)
+            except ResolutionError as exc:
+                planned = planned_customers or set()
+                names = {normalize_name(value) for value in [intent.customer_name or "", *intent.customer_variants]}
+                if exc.kind != "missing" or not planned.intersection(names):
+                    raise
+                customer_id = str(UUID(int=0))
+                verified_entities = False
         data = SaleInput.model_validate({
             "items": [{"product_id": line["product_id"], "quantity": line["quantity"],
                        "unit_price": line["unit_price"]} for line in lines],
@@ -223,12 +328,14 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
         })
         items_label = ", ".join(f"{row['quantity']} {row['unit']} {row['name']}" for row in lines)
         return {**base, "label": f"Sell {items_label} for {display_amount(total)} ({method})",
-                "data": data.model_dump(mode="json"), "items": lines, "total": str(total)}
+                "data": data.model_dump(mode="json"), "items": lines, "total": str(total),
+                "deferred_customer": customer_id == str(UUID(int=0)),
+                "unverified_resolution": not verified_entities}
     if kind == "stock_receipt":
         if len(intent.items) != 1 or intent.items[0].quantity is None:
             raise NeedsClarification("Name one product and quantity to add to stock.")
         mention = intent.items[0]
-        product = await unique_row(session, Product, shop_id, mention.name, "product")
+        product = await unique_row(session, Product, shop_id, mention.name, "product", mention.search_variants)
         if not product.active:
             raise ValueError("Product is inactive.")
         quantity = convert_quantity(mention.quantity, mention.unit, product.unit)
@@ -239,12 +346,13 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
                                  unit_cost=cost)
         return {**base, "label": f"Receive {quantity} {product.unit} of {product.name} at {display_amount(cost)} each",
                 "data": data.model_dump(mode="json"), "product_name": product.name,
-                "items": [{"name": product.name, "quantity": str(quantity), "unit": product.unit}]}
+                "items": [{"name": product.name, "quantity": str(quantity), "unit": product.unit}],
+                "unverified_resolution": not verified_name(product, mention.name)}
     if kind == "stock_adjustment":
         if len(intent.items) != 1 or intent.items[0].quantity is None or intent.items[0].quantity <= 0:
             raise ValueError("Name one product and a positive quantity to deduct.")
         mention = intent.items[0]
-        product = await unique_row(session, Product, shop_id, mention.name, "product")
+        product = await unique_row(session, Product, shop_id, mention.name, "product", mention.search_variants)
         quantity = convert_quantity(mention.quantity, mention.unit, product.unit)
         batches = (await session.scalars(select(InventoryBatch).where(
             InventoryBatch.shop_id == shop_id, InventoryBatch.product_id == product.id,
@@ -273,7 +381,7 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
         lines = []
         subtotal = Decimal("0")
         for mention in intent.items:
-            product = await unique_row(session, Product, shop_id, mention.name, "product")
+            product = await unique_row(session, Product, shop_id, mention.name, "product", mention.search_variants)
             if not product.active or mention.quantity is None or mention.quantity <= 0:
                 raise ValueError(f"Provide a positive quantity for {product.name}.")
             quantity = convert_quantity(mention.quantity, mention.unit, product.unit)
@@ -309,7 +417,7 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
                 "items": [{"name": line["name"], "quantity": str(line["quantity"]),
                            "unit": line["unit"]} for line in lines]}
     if kind in ("credit_charge", "credit_repayment"):
-        customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer")
+        customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer", intent.customer_variants)
         if intent.amount is None or intent.amount <= 0:
             raise ValueError("Provide a positive credit amount.")
         balance = await customer_balance(session, shop_id, customer.id) + projected_credit
@@ -323,7 +431,8 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
             data = CreditChargeInput(customer_id=customer.id, amount=intent.amount)
             label = f"Add {display_amount(intent.amount)} to {customer.name}'s credit"
         return {**base, "label": label, "data": data.model_dump(mode="json"),
-                "customer_name": customer.name, "current_balance": str(balance)}
+                "customer_name": customer.name, "current_balance": str(balance),
+                "unverified_resolution": not verified_name(customer, intent.customer_name)}
     if kind == "expense":
         if intent.amount is None or intent.amount <= 0:
             raise ValueError("Provide a positive expense amount.")
@@ -377,7 +486,7 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
     if kind == "inventory":
         rows = await inventory_summary(shop_id, member, session)
         if intent.product_name:
-            product = await unique_row(session, Product, shop_id, intent.product_name, "product")
+            product = await unique_row(session, Product, shop_id, intent.product_name, "product", intent.product_variants)
             rows = [row for row in rows if row["product_id"] == str(product.id)]
         return {**base, "label": "Current stock", "data": {"products": rows[:30]}}
     if kind in ("low_stock", "expiring"):
@@ -386,13 +495,13 @@ async def prepare_intent(session: AsyncSession, shop_id: UUID, member: ShopMembe
                 "data": {"products": alerts["low_stock"] if kind == "low_stock" else alerts["expiring"]}}
     if kind == "credit_balance":
         if intent.customer_name:
-            customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer")
+            customer = await unique_row(session, Customer, shop_id, intent.customer_name, "customer", intent.customer_variants)
             data = {"customer_name": customer.name, "outstanding": str(await customer_balance(session, shop_id, customer.id))}
         else:
             data = {"customers": await credit_balances(shop_id, member, session)}
         return {**base, "label": "Customer credit", "data": data}
     if kind == "supplier_prices":
-        product = await unique_row(session, Product, shop_id, intent.product_name, "product")
+        product = await unique_row(session, Product, shop_id, intent.product_name, "product", intent.product_variants)
         rows = (await session.execute(select(SupplierProduct, Supplier.name).join(
             Supplier, Supplier.id == SupplierProduct.supplier_id
         ).where(SupplierProduct.shop_id == shop_id, SupplierProduct.product_id == product.id)
@@ -440,7 +549,40 @@ async def execute_step(session: AsyncSession, shop_id: UUID, member: ShopMembers
     kind = step["kind"]
     data = step["data"]
     key = f"assistant-{request_id}-{index}"
-    if kind == "sale":
+    if kind == "product_create":
+        result = await save_product(session, shop_id, ProductInput.model_validate(data))
+        quantity = step.get("initial_quantity")
+        if quantity is not None:
+            product_id = UUID(result["id"])
+            if step.get("supplier_id"):
+                purchase = await create_purchase(shop_id, PurchaseInput.model_validate({
+                    "supplier_id": step["supplier_id"], "items": [{"product_id": product_id,
+                    "quantity": quantity, "unit_cost": data["purchase_price"]}]}),
+                    f"{key}-purchase", member, session)
+                if step.get("receive_inventory"):
+                    purchase = await receive_purchase(shop_id, UUID(purchase["id"]),
+                                                      f"{key}-receive", member, session)
+                result["purchase"] = purchase
+            else:
+                result["initial_stock"] = await receive_stock(shop_id, StockReceiptInput(
+                    product_id=product_id, quantity=Decimal(quantity),
+                    unit_cost=Decimal(str(data["purchase_price"]))), f"{key}-stock", member, session)
+            result["quantity"] = quantity if not step.get("supplier_id") or step.get("receive_inventory") else "0"
+    elif kind == "customer_create":
+        result = await save_customer(session, shop_id, CustomerInput.model_validate(data))
+    elif kind in {"product_alias", "product_update"}:
+        product = await session.scalar(select(Product).where(Product.id == UUID(step["product_id"]),
+                                                      Product.shop_id == shop_id))
+        if product is None:
+            raise ValueError("Product was removed before confirmation.")
+        result = await save_product(session, shop_id, ProductInput.model_validate(data), product)
+    elif kind in {"customer_alias", "customer_update"}:
+        customer = await session.scalar(select(Customer).where(Customer.id == UUID(step["customer_id"]),
+                                                        Customer.shop_id == shop_id))
+        if customer is None:
+            raise ValueError("Customer was removed before confirmation.")
+        result = await save_customer(session, shop_id, CustomerInput.model_validate(data), customer)
+    elif kind == "sale":
         result = await create_sale(shop_id, SaleInput.model_validate(data), key, member, session)
         costs = sum((Decimal(str(item["quantity"])) * Decimal(str(item["unit_cost"]))
                      for item in result["items"]), Decimal("0"))

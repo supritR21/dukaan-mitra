@@ -1,8 +1,5 @@
-"""Shared normalization for shop-scoped product names and aliases."""
+"""Compatibility import for the shared entity normalizer."""
 
-import unicodedata
+from app.modules.entities.resolver import normalize_name
 
-
-def normalize_name(value: str) -> str:
-    normalized = unicodedata.normalize("NFKC", value).casefold()
-    return " ".join("".join(char if char.isalnum() else " " for char in normalized).split())
+__all__ = ["normalize_name"]
