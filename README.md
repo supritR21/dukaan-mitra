@@ -58,7 +58,7 @@ Put these values in the local, Git-ignored `.env` file. Never commit live creden
 
 To test password reset without sending real email, run `docker compose -f docker-compose.yml -f docker-compose.mail.yml up --build -d` and open the [Mailpit inbox](http://localhost:8025). The base stack's **Check now** notification action works without the scheduler.
 
-For a Docker host and public domain, follow the [production deployment guide](docs/deployment-guide.md) and [.env.production.example](.env.production.example). A live host, domain, and external database configuration are still required.
+For Vercel, Render, Neon, and Upstash, follow the [cloud deployment guide](DEPLOYMENT.md). For a single Docker host and public domain, follow the [Docker-host deployment guide](docs/deployment-guide.md) and [.env.production.example](.env.production.example). A live deployment still requires your own service accounts, domain, and credentials.
 
 ## How it works
 
